@@ -7,9 +7,13 @@
  * Routes:
  *   POST /chat  → Anthropic Messages API (streaming)
  *   POST /tts   → ElevenLabs TTS API
+ *   POST /v1/chat/completions → optional authenticated Windows text and image questions
+ *   GET /v1/chat/completions → configured provider names for an authenticated Windows client
  */
 
-interface Env {
+import windows, { type WindowsBindings } from "./windows";
+
+interface Env extends WindowsBindings {
   ANTHROPIC_API_KEY: string;
   ELEVENLABS_API_KEY: string;
   ELEVENLABS_VOICE_ID: string;
@@ -17,8 +21,12 @@ interface Env {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+
+    if (url.pathname === "/v1/chat/completions") {
+      return windows.fetch(request, env, ctx);
+    }
 
     if (request.method !== "POST") {
       return new Response("Method not allowed", { status: 405 });
