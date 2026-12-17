@@ -1,3 +1,9 @@
+## Glide for Windows
+
+This fork adds [Glide](windows/README.md), a Windows companion with on-device voice recognition, Veya suggestions and a small animated pointer. Use **Ctrl + Space** to open it. For unanswered questions, choose a signed-in client, a local server or the optional [Windows gateway](worker/WINDOWS.md) in **Settings → AI provider**. The gateway uses its own [Worker configuration](worker/wrangler.windows.toml).
+
+The original macOS project and upstream download information follow.
+
 ## Get HeyClicky for Mac and Windows
 
 The official app is **[HeyClicky](https://www.heyclicky.com/)**, an AI buddy for Mac and Windows, made by me and the team.
@@ -61,6 +67,8 @@ If you want to do it yourself, here's the deal.
 - API keys for: [Anthropic](https://console.anthropic.com), [AssemblyAI](https://www.assemblyai.com), [ElevenLabs](https://elevenlabs.io)
 
 ### 1. Set up the Cloudflare Worker
+
+These instructions cover the original macOS app. For Glide, follow the [Windows gateway guide](worker/WINDOWS.md) to deploy a separate authenticated route.
 
 The Worker is a tiny proxy that holds your API keys. The app talks to the Worker, the Worker talks to the APIs. This way your keys never ship in the app binary.
 

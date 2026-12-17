@@ -1,0 +1,72 @@
+<Window x:Class="Clicky.MeetingBar" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Glide Meeting Assistant" WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True"
+    ShowInTaskbar="False" ShowActivated="False" Topmost="True" Background="Transparent"
+    SizeToContent="WidthAndHeight" UseLayoutRounding="True" FontSize="13"
+    FontFamily="Segoe UI Variable Text, Segoe UI" Foreground="#F5F5F6">
+  <Window.Resources>
+    <ResourceDictionary Source="Controls.xaml"/>
+  </Window.Resources>
+  <Border Background="#202125" BorderBrush="#3B3D44" BorderThickness="1" CornerRadius="16"
+          Margin="14" Padding="14,6,6,6">
+    <Border.Effect><DropShadowEffect BlurRadius="19" ShadowDepth="3" Opacity=".38"/></Border.Effect>
+    <StackPanel>
+      <StackPanel Orientation="Horizontal">
+        <StackPanel Orientation="Horizontal" Background="Transparent" Cursor="SizeAll"
+                    MouseLeftButtonDown="MoveBar" ToolTip="Drag to move">
+          <Ellipse x:Name="Light" Width="9" Height="9" Fill="#FF7878"/>
+          <TextBlock x:Name="Label" Margin="9,0,8,0" FontWeight="Medium" VerticalAlignment="Center"
+                     AutomationProperties.LiveSetting="Polite" MaxWidth="235" TextWrapping="Wrap"/>
+          <TextBlock x:Name="Elapsed" Margin="0,0,11,0" VerticalAlignment="Center" Foreground="#C1C4CD"
+                     Typography.NumeralAlignment="Tabular"/>
+        </StackPanel>
+        <Button x:Name="NamesButton" Visibility="Collapsed" Click="ToggleNames" Margin="0,0,4,0"
+                Foreground="{StaticResource Accent}"/>
+        <Button x:Name="ActionButton" Style="{StaticResource Secondary}" Click="HandleAction" MinHeight="31">
+          <StackPanel Orientation="Horizontal">
+            <Border x:Name="StopIcon" Background="#FF7878" Width="10" Height="10" CornerRadius="2" Margin="0,0,7,0"/>
+            <TextBlock x:Name="ActionText" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+        <Button x:Name="Dismiss" Style="{StaticResource Icon}" Visibility="Collapsed"
+                Click="DismissBar" ToolTip="Dismiss" AutomationProperties.Name="Dismiss">
+          <Path Stroke="#C5C5C5" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                Data="M 1,1 L 11,11 M 1,11 L 11,1"/>
+        </Button>
+      </StackPanel>
+      <TextBlock x:Name="Warning" Visibility="Collapsed" TextWrapping="Wrap" MaxWidth="300"
+                 HorizontalAlignment="Left" Margin="0,3,7,5" Foreground="#F5C696"/>
+      <StackPanel x:Name="NamesPanel" Visibility="Collapsed" Margin="1,8,9,6" Width="340">
+        <TextBlock x:Name="ReviewNames" FontWeight="SemiBold"/>
+        <TextBlock x:Name="NamesHint" Style="{StaticResource Note}" Margin="0,3,0,6"/>
+        <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ItemsControl x:Name="NameRows">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Margin="0,4,4,8">
+                  <DockPanel Margin="1,0,0,4">
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding Origin}" ToolTip="{Binding Detail}"
+                               Foreground="{StaticResource Accent}" FontSize="12" Margin="8,0,0,0"/>
+                    <TextBlock Text="{Binding Source}" ToolTip="{Binding Source}" TextTrimming="CharacterEllipsis"
+                               Foreground="{StaticResource Muted}" FontSize="12"/>
+                  </DockPanel>
+                  <DockPanel>
+                    <CheckBox DockPanel.Dock="Right" Margin="9,0,0,0" Width="116" Visibility="{Binding CanRemember}"
+                              Content="{Binding Caption}" IsChecked="{Binding Remember, Mode=TwoWay}"
+                              AutomationProperties.Name="{Binding RememberLabel}" ToolTip="{Binding RememberLabel}"/>
+                    <TextBox Text="{Binding Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             AutomationProperties.Name="{Binding Source}" MaxLength="80"/>
+                  </DockPanel>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+        <TextBlock x:Name="NameError" Visibility="Collapsed" TextWrapping="Wrap" Foreground="#F5C696"
+                   Margin="0,0,0,6" AutomationProperties.LiveSetting="Polite"/>
+        <Button x:Name="SaveNames" Style="{StaticResource Primary}" HorizontalAlignment="Right" Click="SaveNameCopy"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>

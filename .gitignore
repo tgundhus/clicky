@@ -6,3 +6,9 @@ build/
 releases/
 .claude/
 coding-plans/
+.tmp/
+windows/**/bin/
+windows/**/obj/
+windows/.vs/
+windows/*.user
+windows/Executor/target/

@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <VeyaRoot Condition="'$(VeyaRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\..\Laya-Pro\veya-dotnet\src\Veya\Veya.csproj')">$(MSBuildThisFileDirectory)..\..\..\Laya-Pro</VeyaRoot>
+    <VeyaRoot Condition="'$(VeyaRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\Veya</VeyaRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(VeyaRoot)\veya-dotnet\src\Veya\Veya.csproj" />
+  </ItemGroup>
+</Project>

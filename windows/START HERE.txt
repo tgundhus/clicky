@@ -1,0 +1,224 @@
+Glide for Windows    0.9.0 beta 17
+Private test build for Windows 11 on Intel or AMD x64
+
+Getting started
+
+  Setup      Run Glide-Setup-x64.exe and open Glide from Start. Speech
+             and Veya are included and work offline. Allow 2 GB of space.
+  Portable   Extract the entire ZIP, then run Glide.exe inside Glide.
+             Under Settings > Downloads, install Veya from the included
+             archive and choose a speech download if you want to talk.
+
+Use either edition. Both run as a normal Windows user. This test build
+is unsigned. Get it from the person who invited you. If your device
+blocks it, contact them or your IT team. Keep Windows protections on.
+
+Your first minute
+
+  1. Type "Open Calculator" and press Enter.
+  2. Press Ctrl + Space to bring Glide back. If that key is busy, use
+     the blue tray icon. Open Settings with the three dots or Ctrl + ,
+     and check Shortcuts for the keys Glide registered.
+  3. Hold the talk shortcut, normally Ctrl + Shift + Space, say
+     "What time is it?" and release. Let the model finish loading first.
+     In Settings > Shortcuts, choose Toggle to press once to start
+     and again to finish. The mode saves immediately. Esc cancels.
+     If Windows denies access, check Privacy & security > Microphone
+     for desktop apps. For slower PCs, select English or Norwegian
+     instead of Auto-detect. Vosk is a lighter English option.
+  4. With a browser open, try "Next tab" or "Rull ned". Esc stops the
+     current request or hides the bar. You can drag the blue pointer
+     on the left of the bar to move it.
+     The floating character stays below your cursor on short visits to
+     the taskbar. After two seconds near an edge it moves back into view.
+
+Try a local meeting recording
+
+  Get everyone's permission first. In a desktop call, show the call
+  controls and ask "Record my meeting" or "Ta opp møtet mitt". Check
+  the app Glide found. Record captures its audio and your microphone,
+  even if you mute yourself in the meeting app. Use headphones.
+
+  Choose Stop or say "Stopp opptaket". With Whisper Large v3 Turbo,
+  Glide transcribes after recording. For speaker names, choose Install
+  under Settings > Downloads > Meeting Assistant before the call.
+  Choose Record with names and keep the participant list visible.
+  Numbers only skips the participant list. Open Names after the call
+  to check suggestions and save a named copy. Use Remember only for
+  confirmed matches. Forget speaker names clears these in Downloads.
+  Show files opens the audio and text in %LOCALAPPDATA%\Clicky\Meetings.
+  These files stay on disk until you remove them.
+
+Try a task with several steps
+
+  Try "Open my email and check my calendar for today" or
+  "Åpne e-posten min og sjekk kalenderen for i dag".
+  Set your default in Settings > Apps. With new Outlook for Windows,
+  Glide checks each view and reports visible timed entries when it
+  can verify the date. An event can appear in several calendars.
+  Browser shortcuts open one view without checking the contents.
+
+  Watch the ticks as each step is verified. Press the typing shortcut
+  or hold the talk shortcut to change a task. Say "skip" or "continue"
+  for independent app opens and supported Outlook views. Try "use
+  Gmail instead" for a remaining mail step. Esc stops immediately.
+
+Try Norwegian and English
+
+  In Settings > Downloads, choose Auto-detect and press Use. If you
+  usually speak Norwegian, choosing Norwegian is faster on a CPU.
+  Under Spoken replies, get the 149 MB voice pack. Listen to either
+  voice. Both run locally. For automatic playback, turn on "Read
+  voice replies aloud" in General, then use the talk shortcut.
+
+  Try "Hva er klokka?" and "What time is it?" in separate turns.
+  Press Esc or start another voice request to interrupt a reply.
+  Type "Vis ytelse" to see timings. No audio goes to the AI provider.
+
+  The AI provider page shows which signed-in client and model Glide
+  can use. Leave model arguments blank for automatic selection.
+  Advanced lets you choose a specific model. Glide still checks
+  locally first. By default, it sends unanswered questions to your
+  selected provider automatically. Turn off Ask automatically for review.
+
+  When Glide recognizes a follow-up, it can share up to 10 recent
+  questions and answers with the same provider in the same window.
+  Glide keeps up to 4,000 characters in memory for five minutes
+  after the last reply. Earlier images stay out of the request,
+  but answers can mention what was visible. In manual review,
+  choose "Include recent chat…" to check the text before sharing.
+  Turn off "Include recent chat in follow-ups" under AI provider
+  to keep questions separate.
+
+  For a screen question like "How do I finish my current quest?",
+  Glide shares the active app name, its version when available and
+  one screenshot of its window. In-game chat may be visible.
+  It can include up to three other visible app names you mention.
+  Ask "What apps are open?" for a local list, without sharing it.
+  Choose Text only while typing to omit it once. Ctrl + Enter requests
+  an image when automatic detection misses. For all questions, turn
+  screenshots off under Settings > AI provider. If capture fails,
+  use borderless windowed mode or choose Send text only.
+
+Try a sequence
+
+  With a browser or another app active, ask "Open Calculator, then
+  open Notepad and type 'Call Sam'". Use an empty Notepad tab for
+  testing. Glide checks the text and leaves the note unsaved.
+
+  Try "Show me History in Calculator" or "Next tab, then point to
+  Search" in a browser with two tabs and a visible Search control.
+  Use exact labels in the app's language. Esc or the red Stop button
+  cancels the remaining steps. Completed actions stay in place.
+
+  Ask "What did you do?" within a minute for a recap. If Glide stops
+  because it cannot verify a step, check the app before retrying.
+
+Let Glide choose the next move
+
+  In Edge, try "Find the tab with example.org". Glide checks the
+  selected tab first. Use "Find or open example.org" to allow a new
+  visit if the site is missing. The exact domain must be readable.
+
+  Try "Find History across Calculator and File Explorer". Glide checks
+  the apps in order and stops at the first unique visible match. It
+  can open the apps you name. Use the label in the app's language.
+
+  "Find History on screen" also looks for text using Windows OCR.
+  The image stays in memory on this PC. Visual matches only point.
+
+Navigate the active window
+
+  In the Mattermost desktop app, try "Plan on screen bring up the
+  person chooser for a new direct message". Glide can open the people
+  search without choosing a contact. Keep Mattermost in front.
+
+  Glide checks the controls locally. Veya can match your words to a
+  visible control. For unfamiliar tasks, choose an AI provider in
+  Settings. Review the task and select Plan & run, or choose Ask only
+  for a text question. Esc stops the run.
+
+  Plan & run shares the task, app name, changing control labels and
+  states, and recent steps with that provider. Labels can include
+  private names. This planner excludes screenshots and field values.
+  To skip review for eligible requests, turn on "Auto-plan unfamiliar
+  tasks this session" under AI provider. Clear session turns it off.
+
+Local memory
+
+  In Settings > Apps, choose what Glide may remember. Both options
+  start off. They work while the bar is hidden and Glide is running.
+  Turn off each option to clear its saved history.
+
+  Enable "Remember apps I use", switch between installed apps, then
+  try "Show recent apps" or "Mest brukte apper". Pick one to open it.
+  Glide keeps up to 128 app names, counts and times for 30 days,
+  encrypted on this PC. Clear removes that history.
+
+  Under Settings > Apps, "Remember people and sites" is optional.
+  Glide uses active chat names and site domains for spelling and
+  shortcuts. It encrypts up to 128 entries on this PC for 30 days.
+  Try "Show recent sites" or "Recent contacts in Teams".
+  To return to a chat, try "Åpne siste chat på Teams". Glide checks
+  the workspace and name again in Teams. No message is sent.
+  Clear removes that history. Turning the option off also clears it.
+
+  Test messaging only with a consenting contact. A clear "send"
+  command can submit the exact text without another prompt in a
+  supported chat. "Write" leaves a draft. Apps can sync unsent text.
+  For a read-only check, ask Glide to open a chat without a message.
+
+  A first name works when one visible direct chat matches. Try
+  "Open the chat with Alex in Teams" to check without drafting.
+  Type "Show log" or "Vis logg" to see matches, timings and where
+  Glide stopped. The last 24 events stay in memory, without names
+  or message text. Clear session removes them.
+
+  In Battle.net, open a direct chat with a consenting test contact.
+  Choose "Open chat in a new window" and leave it visible. Try
+  "Skriv til Alex på Battle.net: «Er du ledig i kveld?»" with
+  the contact's name. Glide checks the chat locally and stops if
+  the name is ambiguous or the editor already contains a draft.
+  This example places a draft. Glide cannot confirm delivery.
+
+What to expect
+
+  Matching commands run locally. Glide can read control labels from
+  the active window to verify each step. Remembering
+  Outlook addresses is optional under Apps > Mailbox options.
+  No AI account is required. Choose Glide only under AI provider
+  to keep unanswered questions local.
+
+  To use an open model, start your model server on this PC. Go to
+  Settings > AI provider > Local model. Choose a server and a chat
+  model, then select Use model. For another local address, use Find
+  models. A server on your PC can still forward questions online.
+
+  For Mattermost, use a test workspace and a consenting test contact.
+  Try "Write a message to [full name] and say hello" in the desktop app.
+  Glide can place an unsent draft when it can verify a unique chat
+  and an empty editor. The app can sync drafts. Use "send" only
+  when you want the message submitted to the verified recipient.
+  If the result is uncertain, check the chat before trying again.
+  English controls and a standard Program Files installation are needed.
+
+Reporting a problem
+
+  Open Settings > General > Test report. Read it and choose Copy report.
+  Send it to the person who invited you along with the following details.
+
+    What I tried (replace names and sensitive text)
+    What I expected
+    What happened
+    How often it happens
+    Whether I typed or spoke, and the language I used
+
+  Do not include private messages, account addresses, API keys or tokens.
+
+Updates and removal
+
+  Quit Glide from the tray before running a new installer or switching
+  editions. To uninstall, use Windows Settings > Apps > Installed apps.
+  For the ZIP, quit Glide and remove the extracted folder. Both editions
+  keep preferences, saved names and any extra downloads in
+  %LOCALAPPDATA%\Clicky. Remove only Glide data you no longer want.

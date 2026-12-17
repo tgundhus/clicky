@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.22000.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>Glide</AssemblyName>
+    <Product>Glide</Product>
+    <Version>0.9.0-beta.17</Version>
+    <FileVersion>0.9.0.17</FileVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Description>Glide for Windows</Description>
+    <RootNamespace>Clicky</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Glide.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Glide.Checks" />
+    <None Include="..\setup-veya.ps1" Link="setup-veya.ps1" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Import Project="Voice.props" />
+  <Import Project="Executor.props" />
+  <Import Project="NameMemory.props" />
+  <Import Project="IntentModel.props" />
+</Project>

@@ -1,0 +1,22 @@
+<Project>
+  <PropertyGroup>
+    <ExecutorTarget>$(MSBuildThisFileDirectory)..\..\.tmp\rust\target</ExecutorTarget>
+    <ExecutorProfile Condition="'$(Configuration)' == 'Release'">release</ExecutorProfile>
+    <ExecutorProfile Condition="'$(ExecutorProfile)' == ''">dev</ExecutorProfile>
+    <ExecutorFolder Condition="'$(ExecutorProfile)' == 'dev'">debug</ExecutorFolder>
+    <ExecutorFolder Condition="'$(ExecutorProfile)' == 'release'">release</ExecutorFolder>
+    <ExecutorPath>$(ExecutorTarget)\$(ExecutorFolder)\glide-executor.exe</ExecutorPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(ExecutorPath)" Link="glide-executor.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="$(ExecutorPath).sha256" LogicalName="Glide.ExecutorDigest" />
+  </ItemGroup>
+  <Target Name="BuildExecutor" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec WorkingDirectory="$(MSBuildThisFileDirectory)..\Executor"
+          Command="cargo build --locked --profile $(ExecutorProfile) --target-dir &quot;$(ExecutorTarget)&quot;" />
+    <GetFileHash Files="$(ExecutorPath)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="ExecutorDigest" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(ExecutorPath).sha256" Lines="$(ExecutorDigest)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+</Project>
