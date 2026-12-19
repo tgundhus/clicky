@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 
@@ -22,11 +23,11 @@ internal static class QuestionScope
         @"\b(?:my|this|current|active|highlighted|selected|visible|tracked|nåværende|dette|denne|valgte|aktivt?|mitt|min|på skjermen)\b");
     private static readonly Regex Visible = new(
         @"\b(?:on (?:my |the |this )?screen|on-screen|(?:this|the|my) screenshot|what (?:can |do )you see|what am i looking at|in (?:this|the current) (?:window|game|app|image|picture)|" +
-        @"(?:this|the current|the highlighted|the selected) (?:error|dialog|chart|graph|image|picture|page|warning|screenshot|puzzle|level|menu|map|item|boss)|" +
+        @"(?:this|the current|the highlighted|the selected) (?:error|dialog|chart|graph|image|picture|page|warning|screenshot|puzzle|level|menu|map|item|boss|article|story|headline|text|post|video)|" +
         @"på (?:denne )?skjermen|skjermbildet|hva ser du|hva ser jeg på|i dette (?:vinduet|spillet|bildet)|" +
-        @"(?:denne|dette) (?:feilen|meldingen|bildet|kartet|vinduet|siden|nivået|gåten|grafen))\b");
+        @"(?:denne|dette) (?:feilen|meldingen|bildet|kartet|vinduet|siden|nivået|gåten|grafen|saken|artikkelen|overskriften|teksten|nyheten|videoen))\b");
     private static readonly Regex Contextual = new(
-        @"^(?:explain this|explain what i see|describe (?:this|the screen)|what(?: is|'s) this|what does this mean|what should i (?:do|click) (?:here|next)|" +
+        @"^(?:explain this|explain what i see|summari[sz]e this|what(?: is|'s) (?:this|that|it) about|oppsummer (?:dette|denne)|hva handler (?:dette|denne|det|den) om|hva er det for noe|describe (?:this|the screen)|what(?: is|'s) this|what does this mean|what should i (?:do|click) (?:here|next)|" +
         @"how (?:do|can|should) i (?:fix|solve|use|complete|beat) this|help me with this|forklar dette|beskriv (?:dette|skjermen)|hva er dette|hva betyr dette|" +
         @"hva (?:skal|bør) jeg (?:gjøre|trykke på) (?:her|nå|videre)|hvordan (?:fikser|løser|bruker|klarer) jeg dette|hjelp meg med dette)\b");
     private static readonly Regex Action = new(
@@ -46,6 +47,15 @@ internal static class QuestionScope
         text.Length is > 0 and <= 600 && !text.Any(char.IsControl) && !Commands.IsSensitiveRequest(text) &&
         !Private.IsMatch(Phrase(text)) && !ChatIntent.IsPrivateRequest(text) && MailPlan.Parse(text) == null &&
         MailRecognition.Parse(text) == null;
+
+    private static readonly Regex MailWord = new(@"\b(?:e-?mails?|e-?post(?:en)?|gmail|outlook|inbox)\b");
+
+    // A mail or calendar request the user chose to send for a plan may name mail itself. Addresses, named inboxes,
+    // messages to people and every other private detail still stay local.
+    internal static bool SafeMailPlanRequest(string text) =>
+        text.Length is > 0 and <= 600 && !text.Any(char.IsControl) && !Commands.IsSensitiveRequest(text) &&
+        !Private.IsMatch(MailWord.Replace(Phrase(text), "")) && !ChatIntent.IsPrivateRequest(text) &&
+        MailPlan.Parse(text) is { Views.Length: 0 } && MailRecognition.Parse(text) == null;
 
     // A request for advice about the current game is a question even if it begins with “find” or “show”.
     internal static bool Visual(string text, Destination target)
@@ -79,10 +89,23 @@ internal static class QuestionScope
         return Regex.IsMatch(name, @"\A[\p{L}\p{Nd}][\p{L}\p{Nd} ._-]{0,47}\z") ? name : "Windows app";
     }
 
-    internal static string Metadata(Destination target, string language, string evidence = "")
+    // Which other kinds of apps have a window on screen, by process name only: never titles, documents or accounts.
+    // With the whole monitor shared, every running app that has a window is named, not only the ones with a known kind.
+    internal static string OtherApps(Destination target, IEnumerable<string> processes, bool all = false)
+    {
+        var others = processes.Where(name => name.Length > 0 && !name.Equals(target.Name, StringComparison.OrdinalIgnoreCase))
+            .Select(name => (Name: name, Kind: AppKinds.Of(name))).Where(app => all || app.Kind is not ("" or "app"))
+            .Where(app => Regex.IsMatch(app.Name, @"\A[\p{L}\p{Nd}][\p{L}\p{Nd} ._-]{0,31}\z"))
+            .DistinctBy(app => app.Name, StringComparer.OrdinalIgnoreCase).Take(all ? 14 : 8)
+            .Select(app => app.Kind is "" or "app" ? app.Name : $"{app.Name} ({app.Kind})").ToArray();
+        return others.Length == 0 ? "" : "Also open: " + string.Join(", ", others) + ".";
+    }
+
+    internal static string Metadata(Destination target, string language, string evidence = "", bool monitor = false)
     {
         string locale = language switch { "no" => "Norwegian", "en" => "English", _ => "infer from the question" };
-        return $"Windows foreground app: {App(target)}. " + (evidence.Length == 0 ? "" : evidence + " ") +
-            $"Question language: {locale}. Current window only. Local command matching found no answer.";
+        string kind = AppKinds.Of(target.Name);
+        return $"Windows foreground app: {App(target)}{(kind is "" or "app" ? "" : $" ({kind} app)")}. " + (evidence.Length == 0 ? "" : evidence + " ") +
+            $"Question language: {locale}. {(monitor ? "The image shows the whole monitor that app is on" : "Current window only")}. Local command matching found no answer.";
     }
 }

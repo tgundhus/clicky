@@ -59,6 +59,8 @@ public partial class Companion
         RecentChat.IsChecked = preferences.RecentChat;
         ShareWindow.IsChecked = preferences.ShareWindow && preferences.Context;
         ShareWindow.IsEnabled = preferences.Context;
+        ShareScreen.IsChecked = preferences.ShareScreen && preferences.ShareWindow && preferences.Context;
+        ShareScreen.IsEnabled = preferences.Context && preferences.ShareWindow;
         AutomationProperties.SetHelpText(AutoAsk, !preferences.HasProvider
             ? "Choose a provider to answer questions Glide can’t handle. Turn this on to send those questions without asking first."
             : $"Send unanswered questions directly to {PlannerName(preferences)}. Turn this off to review each question first.");
@@ -69,7 +71,8 @@ public partial class Companion
     private void ChangeSharing(object sender, RoutedEventArgs args)
     {
         if (!Apply(preferences with { AutoAsk = AutoAsk.IsChecked == true, RecentChat = RecentChat.IsChecked == true,
-            ShareWindow = preferences.Context ? ShareWindow.IsChecked == true : preferences.ShareWindow }))
+            ShareWindow = preferences.Context ? ShareWindow.IsChecked == true : preferences.ShareWindow,
+            ShareScreen = preferences.Context && ShareWindow.IsChecked == true ? ShareScreen.IsChecked == true : preferences.ShareScreen }))
             UpdateSharing();
     }
 
@@ -188,11 +191,19 @@ public partial class Companion
                     var capture = handle == 0 ? CaptureForCheck : null;
                     var evidence = capture == null ? AppEvidence.ReadAsync(target, token, handle, text) :
                         EvidenceForCheck?.Invoke(target, token) ?? Task.FromResult("");
-                    jpeg = capture == null ? await QuestionCapture.CaptureAsync(target, token, handle) : await capture(target, token);
+                    bool monitor = capture == null && user.ShareScreen && QuestionCapture.MonitorShareable(target, handle);
+                    jpeg = capture == null ? await QuestionCapture.CaptureAsync(target, token, handle, monitor) : await capture(target, token);
                     string version = await evidence;
                     if (capture == null && (target != destination || !QuestionCapture.IsCurrent(target, handle)))
                         throw new InvalidOperationException("Switch to the original app and ask again.");
-                    image = new QuestionImage(jpeg, QuestionScope.Metadata(target, requestLanguage, version));
+                    string others = QuestionScope.OtherApps(target, WorkflowApp.OpenWindows(token).Select(open =>
+                    {
+                        try { using var process = Process.GetProcessById(open.ProcessId); return process.ProcessName; }
+                        catch (Exception error) when (error is ArgumentException or InvalidOperationException) { return ""; }
+                    }).ToArray(), all: monitor);
+                    string details = QuestionScope.Metadata(target, requestLanguage, (version + " " + others).Trim(), monitor);
+                    if (details.Length > QuestionImage.MaxMetadata) details = QuestionScope.Metadata(target, requestLanguage, version, monitor);
+                    image = new QuestionImage(jpeg, details);
                     image.Validate();
                 }
                 catch (Exception error) when (!token.IsCancellationRequested)

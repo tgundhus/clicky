@@ -153,6 +153,8 @@ public partial class Companion
         DetailTitle.Text = ClientProvider.Name(id) + " · Advanced";
         ClientPath.Text = options.Path;
         ClientArgs.Text = options.Arguments;
+        ClientSources.Text = options.Sources;
+        ClientSourcesField.Visibility = id == ClientProvider.Claude ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetHelpText(ClientArgs,
             $"Default · {ClientProvider.FastSummary(id, new())}. Use --model or --effort to override it.");
         UpdateDetails(id);
@@ -180,14 +182,20 @@ public partial class Companion
     {
         ClientPath.Clear();
         ClientArgs.Clear();
+        ClientSources.Clear();
         Problem.Text = "Choose Check and save to use automatic detection.";
     }
 
     private async void SaveClientOptions(object sender, RoutedEventArgs args)
     {
         if (editingClient is not string id) return;
-        var options = new ClientOptions(ClientPath.Text.Trim(), ClientArgs.Text.Trim());
-        try { ClientProvider.Options(id, options.Arguments); }
+        var options = new ClientOptions(ClientPath.Text.Trim(), ClientArgs.Text.Trim(),
+            id == ClientProvider.Claude ? ClientSources.Text.Trim() : "");
+        try
+        {
+            ClientProvider.Options(id, options.Arguments);
+            ClientProvider.Sources(options.Sources);
+        }
         catch (InvalidOperationException error) { Problem.Text = error.Message; return; }
         CancelScan();
         using var check = validation = new CancellationTokenSource();

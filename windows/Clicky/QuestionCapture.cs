@@ -17,7 +17,8 @@ using WinRT;
 
 namespace Clicky;
 
-// One user-invoked question, one window surface. No monitor capture or desktop-copy fallback.
+// One user-invoked question, one window surface. With the user's separate opt-in, the monitor that window is on,
+// and only while no window showing on that monitor is one Glide would refuse to share by itself.
 internal static class QuestionCapture
 {
     private const string Stale = "Switch to the window you want to share and ask again.";
@@ -85,10 +86,46 @@ internal static class QuestionCapture
         return false;
     }
 
+    // Every window showing on the monitor of the window in front, top to bottom, until one covers the whole
+    // monitor: what lies under that one is not in the picture. One refused window keeps the picture to the
+    // window in front.
+    internal static bool MonitorShareable(Destination target, nint panel = 0)
+    {
+        if (!IsCurrent(target, panel)) return false;
+        nint monitor = MonitorFromWindow(target.Window, 2);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (monitor == 0 || !GetMonitorInfo(monitor, ref info)) return false;
+        try
+        {
+            foreach (var open in WorkflowApp.OpenWindows(CancellationToken.None))
+            {
+                if (MonitorFromWindow(open.Window, 0) != monitor && !Overlaps(open.Window, info.Monitor)) continue;
+                string name;
+                try { using var process = System.Diagnostics.Process.GetProcessById(open.ProcessId); name = process.ProcessName; }
+                catch (Exception error) when (error is ArgumentException or InvalidOperationException) { return false; }
+                var shown = new Destination(open.Window, open.ProcessId, name);
+                if (!MonitorWindowAllowed(shown, GetWindowDisplayAffinity(open.Window, out uint affinity) ? affinity : 1) ||
+                    !CanReadCaption(shown)) return false;
+                if (GetWindowRect(open.Window, out Bounds bounds) && bounds.Left <= info.Work.Left && bounds.Top <= info.Work.Top &&
+                    bounds.Right >= info.Work.Right && bounds.Bottom >= info.Work.Bottom) break;
+            }
+            return true;
+        }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    internal static bool MonitorWindowAllowed(Destination shown, uint affinity) =>
+        affinity == 0 && ScreenPlanRunner.EligibleWindow(shown);
+
+    private static bool Overlaps(nint window, Bounds monitor) =>
+        GetWindowRect(window, out Bounds bounds) && bounds.Left < monitor.Right && bounds.Right > monitor.Left &&
+        bounds.Top < monitor.Bottom && bounds.Bottom > monitor.Top;
+
     private static bool Cloaked(nint window) =>
         DwmGetWindowAttribute(window, 14, out int flags, sizeof(int)) != 0 || flags != 0;
 
-    internal static async Task<byte[]> CaptureAsync(Destination target, CancellationToken token, nint panel = 0)
+    internal static async Task<byte[]> CaptureAsync(Destination target, CancellationToken token, nint panel = 0,
+        bool monitor = false)
     {
         token.ThrowIfCancellationRequested();
         if (!IsCurrent(target, panel)) throw new InvalidOperationException(Stale);
@@ -107,8 +144,10 @@ internal static class QuestionCapture
                     stop.ThrowIfCancellationRequested();
                     CheckFocus(target, panel);
                     stop.ThrowIfCancellationRequested();
-                    using var image = await ReadAsync(target.Window, stop);
+                    if (monitor && !MonitorShareable(target, panel)) throw new InvalidOperationException(Blocked);
+                    using var image = await ReadAsync(target.Window, stop, monitor);
                     if (!IsCurrent(target, panel)) throw new InvalidOperationException(Stale);
+                    if (monitor && !MonitorShareable(target, panel)) throw new InvalidOperationException(Blocked);
                     jpeg = await EncodeAsync(image, stop);
                     CheckFocus(target, panel);
                     stop.ThrowIfCancellationRequested();
@@ -143,12 +182,12 @@ internal static class QuestionCapture
         if (!IsCurrent(target, panel)) throw new InvalidOperationException(Stale);
     }
 
-    internal static async Task<SoftwareBitmap> ReadAsync(nint window, CancellationToken token)
+    internal static async Task<SoftwareBitmap> ReadAsync(nint window, CancellationToken token, bool monitor = false)
     {
         if (!GraphicsCaptureSession.IsSupported()) throw new InvalidOperationException(Blocked);
         var factory = GraphicsCaptureItem.As<IGraphicsCaptureItemInterop>();
         Guid itemId = new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
-        nint raw = factory.CreateForWindow(window, in itemId);
+        nint raw = monitor ? factory.CreateForMonitor(MonitorFromWindow(window, 2), in itemId) : factory.CreateForWindow(window, in itemId);
         GraphicsCaptureItem item;
         try { item = GraphicsCaptureItem.FromAbi(raw) ?? throw new InvalidOperationException(Blocked); }
         finally { if (raw != 0) Marshal.Release(raw); }
@@ -268,7 +307,17 @@ internal static class QuestionCapture
     }
 
     [ComImport, Guid("3628E81B-3CAC-4C60-B7F4-23CE0E0C3356"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IGraphicsCaptureItemInterop { nint CreateForWindow(nint window, in Guid iid); }
+    private interface IGraphicsCaptureItemInterop
+    {
+        nint CreateForWindow(nint window, in Guid iid);
+        nint CreateForMonitor(nint monitor, in Guid iid);
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct Bounds { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo { public int Size; public Bounds Monitor, Work; public uint Flags; }
+    [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out Bounds bounds);
 
     [ComImport, Guid("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMemoryBufferByteAccess { void GetBuffer(out nint buffer, out uint capacity); }

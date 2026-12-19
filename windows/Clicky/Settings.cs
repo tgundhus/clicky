@@ -159,12 +159,14 @@ public partial class Companion
         bool toggle = sender == ToggleVoice;
         if (toggle == preferences.VoiceToggle) return;
         EndRecording();
+        // A session started in the previous mode must not carry on in the new one.
+        EndHandsFree();
         if (!Apply(preferences with { VoiceToggle = toggle }))
         {
             RestoreVoiceMode();
             return;
         }
-        Problem.Text = toggle ? "Toggle saved." : "Hold saved.";
+        Problem.Text = toggle ? "Active listening saved." : "Hold saved.";
         UpdateModels();
     }
 

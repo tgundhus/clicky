@@ -55,6 +55,7 @@ internal static class ClientChecks
         Check(command.Contains("read-only") && command.Contains("--ignore-user-config") && command.Contains("shell_tool") &&
             command.Contains("model_reasoning_effort=low") && command[^1] == "-", "Codex restrictions");
         var anthropic = ClientProvider.AskArguments(claude, restored.OptionsFor(claude));
+        CheckSources();
         Check(anthropic.Contains("--safe-mode") && anthropic.Contains("--no-session-persistence") &&
             anthropic[Array.IndexOf(anthropic, "--tools") + 1] == "" && anthropic.Contains("sonnet"), "Claude restrictions");
         var start = ClientProvider.StartInfo("example.exe", anthropic, "isolated", false);
@@ -92,6 +93,51 @@ internal static class ClientChecks
         Check(Companion.RecognizeAssistants(["Grok Bot", "duet", "dots", "Duet", "unknown", "Not Dots"])
             .SequenceEqual(["GrokBot", "Dots", "Duet"]), "Assistant discovery");
         Console.WriteLine("Client routing, validation and response checks passed without sending a prompt.");
+    }
+
+    // A question may read from the connectors the user named. Nothing else gains a tool.
+    private static void CheckSources()
+    {
+        const string claude = ClientProvider.Claude;
+        var chosen = new ClientOptions(Sources: "Atlassian, claude.ai HubSpot");
+        var (args, _) = ClientProvider.Prepare(claude, chosen, "What is the status of the release ticket?", null);
+        string Value(string flag) => args[Array.IndexOf(args, flag) + 1];
+        if (args.Contains("--tools") || args.Contains("--safe-mode") || Value("--permission-mode") != "dontAsk" || Value("--setting-sources") != "")
+            throw new Exception("A connector question did not use the expected Claude flags.");
+        var allowed = Value("--allowedTools").Split(',');
+        var denied = Value("--disallowedTools").Split(',');
+        foreach (string rule in new[] { "mcp__claude_ai_Atlassian__get*", "mcp__Atlassian__search*", "mcp__claude_ai_HubSpot__*_search" })
+            if (!allowed.Contains(rule)) throw new Exception($"Missing read rule {rule}.");
+        if (allowed.Any(rule => !rule.StartsWith("mcp__", StringComparison.Ordinal) || rule.EndsWith("__*", StringComparison.Ordinal)) ||
+            allowed.Any(rule => rule.Contains("mcp__HubSpot__", StringComparison.Ordinal)))
+            throw new Exception("A connector question allowed more than reading tools of the named connectors.");
+        foreach (string rule in new[] { "Bash", "Read", "Write", "Edit", "PowerShell", "WebFetch", "WebSearch", "Agent", "Task",
+            "mcp__claude_ai_Atlassian__*_create*", "mcp__claude_ai_Atlassian__*Update*", "mcp__claude_ai_HubSpot__*-send*" })
+            if (!denied.Contains(rule)) throw new Exception($"Missing deny rule {rule}.");
+        if (denied.Contains("CronList") || denied.Contains("ToolSearch")) throw new Exception("Connector tools could no longer be found.");
+        string prompt = Value("--system-prompt");
+        if (prompt.Contains("Do not use tools", StringComparison.Ordinal) || !prompt.Contains("only to read", StringComparison.Ordinal))
+            throw new Exception("A connector question kept the wrong instructions.");
+        if (string.Join(' ', ClientProvider.Prepare(claude, new ClientOptions(Sources: string.Join(',', Enumerable.Range(0, ClientProvider.MaxSources)
+            .Select(index => new string((char)('a' + index), 48)))), "What is the status?", null).Arguments).Length > 28000)
+            throw new Exception("Connector rules make the command line too long.");
+
+        var plain = ClientProvider.Prepare(claude, new(), "What is the status of the release ticket?", null).Arguments;
+        var plan = ClientProvider.Prepare(claude, chosen, "Pick a button", null, "Choose one control.").Arguments;
+        foreach (var other in new[] { plain, plan })
+            if (other.Contains("--allowedTools") || !other.Contains("--safe-mode") || !other.Contains("--strict-mcp-config"))
+                throw new Exception("A request without connectors, or a plan, was given tools.");
+        if (ClientProvider.Prepare(ClientProvider.Codex, chosen, "What is the status?", null).Arguments.Contains("--allowedTools"))
+            throw new Exception("ChatGPT was given Claude connector rules.");
+        foreach (string bad in new[] { "a,b,c,d,e,f", "mcp__*", "Atlassian;rm", "--tools", new string('a', 60), "Bad\nName" })
+        {
+            try { ClientProvider.Sources(bad); }
+            catch (InvalidOperationException) { continue; }
+            throw new Exception($"Unsafe connector name accepted: {bad}");
+        }
+        if (ClientProvider.Sources(" Atlassian , atlassian ,").Length != 1) throw new Exception("Connector names were not tidied.");
+        if (!ClientProvider.SupportsSources("  --setting-sources <sources>\n  --allowedTools, --allowed-tools <tools...>\n  --disallowedTools, --disallowed-tools <tools...>") ||
+            ClientProvider.SupportsSources("  --allowedTools")) throw new Exception("Connector support was misread.");
     }
 
     private static void CheckImages()

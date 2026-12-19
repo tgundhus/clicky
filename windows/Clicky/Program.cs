@@ -130,7 +130,7 @@ internal sealed record Preferences(string Endpoint = "", string Model = "", bool
     ClientOptions? Codex = null, ClientOptions? Claude = null, bool RememberAccounts = false,
     bool AutoDraft = true, string LocalEndpoint = "", string LocalModel = "", bool RememberRecent = false,
     bool RememberApps = false, bool AutoAsk = true, bool ShareWindow = true, bool RecentChat = true,
-    string MailDefault = "", bool VoiceToggle = false)
+    string MailDefault = "", bool VoiceToggle = false, bool ShareScreen = false)
 {
     internal ClientOptions OptionsFor(string id) => id switch
     {
@@ -183,7 +183,7 @@ internal sealed record Preferences(string Endpoint = "", string Model = "", bool
         }
 
         static Preferences Recovery() => new(Context: false, RememberAccounts: false, AutoDraft: false, ReviewVoice: true,
-            AutoAsk: false, ShareWindow: false, RecentChat: false);
+            AutoAsk: false, ShareWindow: false, RecentChat: false, ShareScreen: false);
     }
 
     [System.Text.Json.Serialization.JsonIgnore]
