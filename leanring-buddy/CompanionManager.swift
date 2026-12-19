@@ -521,7 +521,7 @@ final class CompanionManager: ObservableObject {
                         self?.lastTranscript = finalTranscript
                         print("🗣️ Companion received transcript: \(finalTranscript)")
                         ClickyAnalytics.trackUserMessageSent(transcript: finalTranscript)
-                        self?.sendTranscriptToClaudeWithScreenshot(transcript: finalTranscript)
+                        self?.handleFinalTranscript(finalTranscript)
                     }
                 )
             }
@@ -577,6 +577,87 @@ final class CompanionManager: ObservableObject {
     """
 
     // MARK: - AI Response Pipeline
+
+    /// Sorts what the user said before anything runs. "Stop" ends the
+    /// current response. Commands the Mac can carry out itself (open or
+    /// switch to an app, open a site, mail or the calendar, minimize a
+    /// window) run right away, in the order they were said. Whatever is
+    /// left goes to Claude with a screenshot, as before.
+    private func handleFinalTranscript(_ finalTranscript: String) {
+        if SpokenInput.classify(finalTranscript) == .stop {
+            currentResponseTask?.cancel()
+            currentResponseTask = nil
+            elevenLabsTTSClient.stopPlayback()
+            voiceState = .idle
+            scheduleTransientHideIfNeeded()
+            return
+        }
+
+        // Each command is matched to something on this Mac before it runs.
+        // The first one that is not a local command, and everything said
+        // after it, is for Claude.
+        var matchedLocalCommands: [PreparedLocalDesktopCommand] = []
+        var remainingCommands = SpokenInput.splitIntoCommands(finalTranscript)
+        while let nextCommand = remainingCommands.first,
+              let parsedCommand = LocalDesktopCommands.parse(nextCommand),
+              let preparedCommand = LocalDesktopCommands.prepare(parsedCommand) {
+            matchedLocalCommands.append(preparedCommand)
+            remainingCommands.removeFirst()
+        }
+
+        guard !matchedLocalCommands.isEmpty else {
+            sendTranscriptToClaudeWithScreenshot(transcript: finalTranscript)
+            return
+        }
+
+        let preparedLocalCommands = matchedLocalCommands
+        let commandsForClaude = remainingCommands
+
+        currentResponseTask?.cancel()
+        elevenLabsTTSClient.stopPlayback()
+
+        currentResponseTask = Task {
+            voiceState = .processing
+
+            for (commandIndex, preparedCommand) in preparedLocalCommands.enumerated() {
+                do {
+                    try await LocalDesktopCommands.perform(preparedCommand)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    // The steps said in the same breath depended on this one, so they do not run.
+                    let skippedStepCount = preparedLocalCommands.count - commandIndex - 1 + commandsForClaude.count
+                    var spokenReason = (error as? LocalDesktopCommandError)?.spokenReason ?? "I couldn't do that."
+                    if skippedStepCount == 1 {
+                        spokenReason += " I skipped the step after it."
+                    } else if skippedStepCount > 1 {
+                        spokenReason += " I skipped the \(skippedStepCount) steps after it."
+                    }
+                    print("⚠️ Local command failed: \(spokenReason)")
+                    localCommandSpeechSynthesizer.startSpeaking(spokenReason)
+                    voiceState = .idle
+                    scheduleTransientHideIfNeeded()
+                    return
+                }
+                guard !Task.isCancelled else { return }
+            }
+
+            guard !commandsForClaude.isEmpty else {
+                voiceState = .idle
+                scheduleTransientHideIfNeeded()
+                return
+            }
+
+            // Give the app that just came forward a moment to draw, so the
+            // screenshot Claude gets shows it.
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            sendTranscriptToClaudeWithScreenshot(transcript: commandsForClaude.joined(separator: ". "))
+        }
+    }
+
+    /// Speaks the reason when a local command fails. Kept alive here because
+    /// a synthesizer that goes out of scope stops speaking.
+    private let localCommandSpeechSynthesizer = NSSpeechSynthesizer()
 
     /// Captures a screenshot, sends it along with the transcript to Claude,
     /// and plays the response aloud via ElevenLabs TTS. The cursor stays in

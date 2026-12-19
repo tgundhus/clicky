@@ -49,6 +49,7 @@ Keep Teams recipient resolution, draft and send requests local. Never let a prov
 - **Text-to-Speech**: ElevenLabs (`eleven_flash_v2_5` model) via Cloudflare Worker proxy
 - **Screen Capture**: ScreenCaptureKit (macOS 14.2+), multi-monitor support
 - **Voice Input**: Push-to-talk via `AVAudioEngine` + pluggable transcription-provider layer. System-wide keyboard shortcut via listen-only CGEvent tap.
+- **Local Commands**: `CompanionManager.handleFinalTranscript` sorts each transcript before Claude sees it. `SpokenInput` splits several commands said in one breath; `LocalDesktopCommands` opens or switches to an app, opens a site, mail or the calendar, and minimizes a window, with no network call. A sentence that is not clearly one of these, or names something not found on the Mac, goes to Claude with a screenshot as before. A failed local step skips the steps said after it.
 - **Element Pointing**: Claude embeds `[POINT:x,y:label:screenN]` tags in responses. The overlay parses these, maps coordinates to the correct monitor, and animates the blue cursor along a bezier arc to the target.
 - **Concurrency**: `@MainActor` isolation, async/await throughout
 - **Analytics**: PostHog via `ClickyAnalytics.swift`
@@ -209,6 +210,8 @@ Windows source paths below are relative to `windows/` except for the Worker.
 | `OverlayWindow.swift` | ~881 | Full-screen transparent overlay hosting the blue cursor, response text, waveform, and spinner. Handles cursor animation, element pointing with bezier arcs, multi-monitor coordinate mapping, and fade-out transitions. |
 | `CompanionResponseOverlay.swift` | ~217 | SwiftUI view for the response text bubble and waveform displayed next to the cursor in the overlay. |
 | `CompanionScreenCaptureUtility.swift` | ~132 | Multi-monitor screenshot capture using ScreenCaptureKit. Returns labeled image data for each connected display. |
+| `SpokenInput.swift` | ~150 | Sorts a transcript (stop, aside, answer, question, dictation, command) and splits several commands said in one breath. Text handling only, unit tested |
+| `LocalDesktopCommands.swift` | ~330 | Commands the Mac carries out itself: open or switch to an app, open a site, mail or the calendar, minimize a window. `parse` reads the words, `prepare` finds the target, `perform` runs it through `NSWorkspace` and the Accessibility API |
 | `BuddyDictationManager.swift` | ~866 | Push-to-talk voice pipeline. Handles microphone capture via `AVAudioEngine`, provider-aware permission checks, keyboard/button dictation sessions, transcript finalization, shortcut parsing, contextual keyterms, and live audio-level reporting for waveform feedback. |
 | `BuddyTranscriptionProvider.swift` | ~100 | Protocol surface and provider factory for voice transcription backends. Resolves provider based on `VoiceTranscriptionProvider` in Info.plist — AssemblyAI, OpenAI, or Apple Speech. |
 | `AssemblyAIStreamingTranscriptionProvider.swift` | ~478 | Streaming transcription provider. Fetches temp tokens from the Cloudflare Worker, opens an AssemblyAI v3 websocket, streams PCM16 audio, tracks turn-based transcripts, and delivers finalized text on key-up. Shares a single URLSession across all sessions. |
