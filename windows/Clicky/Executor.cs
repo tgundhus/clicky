@@ -20,7 +20,7 @@ internal sealed class Executor : IDisposable
     internal sealed class ForegroundException() : InvalidOperationException(
         "Windows didn’t let Glide switch windows. Bring the app to the front and try again.");
     internal sealed class NoteUnverifiedException() : InvalidOperationException(
-        "I couldn’t verify the text. Check Notepad before trying again.");
+        "I couldn’t verify the text. Check it before trying again.");
     internal sealed class RecipientException(bool duplicate) : InvalidOperationException(
         duplicate ? "More than one person matches." : "I couldn’t verify that person in Mattermost.");
     internal sealed record DraftPreview(ulong Sequence, string Workspace, string Handle);
@@ -32,6 +32,8 @@ internal sealed class Executor : IDisposable
     private Process? worker;
     private ulong sequence;
 
+    // A launch gets the same foreground permission as a switch. Without it Windows can open the new app
+    // behind the others or minimized when the request was spoken and Glide received no key press.
     internal Task PingAsync(CancellationToken token) => SendAsync(new { ping = new { } }, token);
     // Pass Windows foreground permission only to the pinned helper while the user
     // is interacting with Glide. Windows can decline or revoke it on new input.
@@ -45,10 +47,10 @@ internal sealed class Executor : IDisposable
         }
         finally { gate.Release(); }
     }
-    internal Task WebsiteAsync(string address, CancellationToken token) => SendAsync(new { website = new { address } }, token);
-    internal Task BuiltinAsync(string name, CancellationToken token) => SendAsync(new { builtin = new { name } }, token);
-    internal Task InstalledAsync(AppCatalog.Entry entry, CancellationToken token) => SendAsync(new { installed = new { entry } }, token);
-    internal Task FavoriteAsync(AppShortcut favorite, CancellationToken token) => SendAsync(new { favorite }, token);
+    internal Task WebsiteAsync(string address, CancellationToken token) => SendAsync(new { website = new { address } }, token, switches: true);
+    internal Task BuiltinAsync(string name, CancellationToken token) => SendAsync(new { builtin = new { name } }, token, switches: true);
+    internal Task InstalledAsync(AppCatalog.Entry entry, CancellationToken token) => SendAsync(new { installed = new { entry } }, token, switches: true);
+    internal Task FavoriteAsync(AppShortcut favorite, CancellationToken token) => SendAsync(new { favorite }, token, switches: true);
 
     internal Task ActivateAsync(Destination before, Destination target, string name,
         AppCatalog.Entry? entry, AppShortcut? favorite, CancellationToken token)
@@ -58,10 +60,20 @@ internal sealed class Executor : IDisposable
         return ActivateAsync(before, target, app, token);
     }
 
-    private Task ActivateAsync(Destination before, Destination target, object app, CancellationToken token) =>
-        SendAsync(new { activate = new { window = before.Window.ToInt64(), pid = before.ProcessId,
+    private async Task ActivateAsync(Destination before, Destination target, object app, CancellationToken token)
+    {
+        Task Switch() => SendAsync(new { activate = new { window = before.Window.ToInt64(), pid = before.ProcessId,
             destination = target.Window.ToInt64(), owner = target.ProcessId, app } }, token,
-            foreground: before.ProcessId == Environment.ProcessId ? before.Window : IntPtr.Zero);
+            foreground: before.ProcessId == Environment.ProcessId ? before.Window : IntPtr.Zero, switches: true);
+        try { await Switch().ConfigureAwait(false); }
+        catch (ForegroundException)
+        {
+            // Windows refuses now and then right after another window took the foreground. Nothing has moved,
+            // so the same switch is asked for once more.
+            await Task.Delay(250, token).ConfigureAwait(false);
+            await Switch().ConfigureAwait(false);
+        }
+    }
 
     private static object BattleMessage(BattleMatch chat, string body) => new
     {
@@ -99,6 +111,15 @@ internal sealed class Executor : IDisposable
 
     internal Task NotepadAsync(Destination target, string text, CancellationToken token) =>
         SendAsync(new { notepad = new { window = target.Window.ToInt64(), pid = target.ProcessId, text } }, token);
+
+    internal Task WriteAsync(Destination target, string label, string text, CancellationToken token, bool append = false) =>
+        SendAsync(new { write = new { window = target.Window.ToInt64(), pid = target.ProcessId, label, text, append } }, token);
+
+    internal Task MinimizeAsync(Destination target, CancellationToken token) =>
+        SendAsync(new { minimize = new { window = target.Window.ToInt64(), pid = target.ProcessId } }, token);
+
+    internal Task CalculateAsync(Destination target, string keys, CancellationToken token) =>
+        SendAsync(new { calculate = new { window = target.Window.ToInt64(), pid = target.ProcessId, keys } }, token);
 
     internal sealed class OccupiedChatException() : InvalidOperationException(
         "Teams already has a draft. I left it untouched.");
@@ -229,7 +250,7 @@ internal sealed class Executor : IDisposable
     }
 
     private async Task<ulong> SendAsync(object action, CancellationToken token, Action<string>? identity = null,
-        IntPtr foreground = default)
+        IntPtr foreground = default, bool switches = false)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, stopping.Token);
         timeout.CancelAfter(5000);
@@ -240,7 +261,7 @@ internal sealed class Executor : IDisposable
             try
             {
                 // Windows anonymous pipes perform blocking I/O. Never run it on the WPF thread.
-                return await Task.Run(() => Exchange(action, expires, timeout.Token, identity, foreground), timeout.Token).ConfigureAwait(false);
+                return await Task.Run(() => Exchange(action, expires, timeout.Token, identity, foreground, switches), timeout.Token).ConfigureAwait(false);
             }
             finally { gate.Release(); }
         }
@@ -250,7 +271,8 @@ internal sealed class Executor : IDisposable
         }
     }
 
-    private ulong Exchange(object action, ulong expires, CancellationToken token, Action<string>? identity, IntPtr foreground)
+    private ulong Exchange(object action, ulong expires, CancellationToken token, Action<string>? identity, IntPtr foreground,
+        bool switches)
     {
         ulong seq = ++sequence;
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new { seq, expires, action }, Json);
@@ -265,11 +287,15 @@ internal sealed class Executor : IDisposable
             worker ??= Start();
             // Grant only this verified process, after indexing and immediately
             // before dispatch. Rust checks the origin and destination again.
-            if (foreground != IntPtr.Zero)
+            if (foreground != IntPtr.Zero && Desktop.Foreground() != foreground)
+                throw new InvalidOperationException("The active window changed before switching apps.");
+            if ((foreground != IntPtr.Zero || switches) && !AllowSetForegroundWindow(worker.Id))
             {
-                if (Desktop.Foreground() != foreground)
-                    throw new InvalidOperationException("The active window changed before switching apps.");
-                if (!AllowSetForegroundWindow(worker.Id)) throw new ForegroundException();
+                // A spoken command reaches Glide without a key press or click, so Windows sees no input of Glide's
+                // to pass on to the helper. An empty mouse event counts as input and does nothing else.
+                var nothing = new EmptyInput();
+                SendInput(1, ref nothing, Marshal.SizeOf<EmptyInput>());
+                if (!AllowSetForegroundWindow(worker.Id) && foreground != IntPtr.Zero) throw new ForegroundException();
             }
             // A cancelled or broken exchange invalidates this session. Never replay an action
             // whose response was lost, even when a replacement process could be started.
@@ -315,7 +341,7 @@ internal sealed class Executor : IDisposable
                 5 => "This request expired. Ask again for a fresh preview.",
                 7 => "There’s already a draft in this chat. I left it untouched.",
                 8 => "Check the chat. I couldn’t verify the result and won’t repeat the action.",
-                10 => "This Notepad tab already has text. I left it untouched.",
+                10 => "There’s already text there. I left it untouched.",
                 13 => "Check the Teams chat. I couldn’t verify the result and won’t repeat the action.",
                 _ => "Windows couldn’t complete this action."
             });
@@ -346,4 +372,9 @@ internal sealed class Executor : IDisposable
 
     [DllImport("kernel32.dll")] private static extern ulong GetTickCount64();
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
+
+    // An INPUT of type mouse with no movement, button or wheel.
+    [StructLayout(LayoutKind.Sequential, Size = 40)]
+    private struct EmptyInput { public uint Type; }
+    [DllImport("user32.dll")] private static extern uint SendInput(uint count, ref EmptyInput input, int size);
 }

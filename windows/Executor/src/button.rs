@@ -4,39 +4,30 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationInvokePattern,
     PropertyConditionFlags_IgnoreCase, TreeScope_Descendants, UIA_BoundingRectanglePropertyId,
-    UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_InvokePatternId,
-    UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_ProcessIdPropertyId,
+    UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId,
+    UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_IsControlElementPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_ProcessIdPropertyId, UIA_SplitButtonControlTypeId,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
 use windows::core::Result as ComResult;
 
 use crate::{Failure, Target};
 
-const NAVIGATION: &[&str] = &[
-    "search",
-    "help",
-    "downloads",
-    "refresh",
-    "reload",
-    "more options",
-    "menu",
-    "settings",
-    "show details",
-    "hide details",
-    "expand",
-    "collapse",
-    "find",
-    "zoom in",
-    "zoom out",
-    "new tab",
-    "back",
-    "forward",
+// Any named control that Windows says can be invoked. The app decides which names need a review first.
+const CLICKABLE: &[UIA_CONTROLTYPE_ID] = &[
+    UIA_ButtonControlTypeId,
+    UIA_HyperlinkControlTypeId,
+    UIA_MenuItemControlTypeId,
+    UIA_SplitButtonControlTypeId,
+    UIA_ListItemControlTypeId,
 ];
 
 struct Button {
     window: isize,
     pid: u32,
-    label: &'static str,
+    label: String,
     bounds: [i32; 4],
 }
 
@@ -48,18 +39,30 @@ pub(crate) struct Preview {
     automation: IUIAutomation2,
 }
 
-fn allowed_label(
-    label: &str,
-    [left, top, right, bottom]: [i32; 4],
-) -> Result<&'static str, Failure> {
-    if left >= right || top >= bottom {
+fn clickable_label(label: &str, [left, top, right, bottom]: [i32; 4]) -> Result<String, Failure> {
+    if left >= right
+        || top >= bottom
+        || label.is_empty()
+        || label.trim() != label
+        || label.encode_utf16().count() > 100
+        || label.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        })
+    {
         return Err(Failure::Denied);
     }
-    NAVIGATION
-        .iter()
-        .copied()
-        .find(|allowed| allowed.eq_ignore_ascii_case(label))
-        .ok_or(Failure::Denied)
+    Ok(label.to_owned())
+}
+
+// Windows shows a packaged app such as Settings or Calculator inside its own frame window,
+// so the app's controls belong to another process than the window they are in.
+pub(crate) fn frames_packaged_app(target: &Target) -> bool {
+    let mut class = [0u16; 64];
+    // SAFETY: The buffer outlives the call, and its length is passed with it.
+    let length = unsafe { GetClassNameW(target.hwnd(), &mut class) } as usize;
+    String::from_utf16_lossy(&class[..length.min(class.len())]) == "ApplicationFrameWindow"
 }
 
 pub(crate) fn automation_client() -> ComResult<IUIAutomation2> {
@@ -82,16 +85,21 @@ fn resolve(
     // outlive each synchronous call. The Invoke pattern ID matches the requested interface.
     unsafe {
         let root = automation.ElementFromHandle(target.hwnd())?;
+        let mut role = automation
+            .CreatePropertyCondition(UIA_ControlTypePropertyId, &CLICKABLE[0].0.into())?;
+        for kind in &CLICKABLE[1..] {
+            role = automation.CreateOrCondition(
+                &role,
+                &automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind.0.into())?,
+            )?;
+        }
         let condition = automation.CreateAndConditionFromNativeArray(&[
-            Some(automation.CreatePropertyCondition(
-                UIA_ControlTypePropertyId,
-                &UIA_ButtonControlTypeId.0.into(),
-            )?),
+            Some(role),
             Some(automation.CreatePropertyCondition(UIA_IsControlElementPropertyId, &true.into())?),
             Some(automation.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &false.into())?),
             Some(automation.CreatePropertyConditionEx(
                 UIA_NamePropertyId,
-                &button.label.into(),
+                &button.label.as_str().into(),
                 PropertyConditionFlags_IgnoreCase,
             )?),
         ])?;
@@ -118,15 +126,14 @@ fn resolve(
         let element = matches.GetElement(0)?;
         let bounds = element.CachedBoundingRectangle()?;
         let name = element.CachedName()?;
-        if element.CachedProcessId()? as u32 != button.pid
-            || element.CachedControlType()? != UIA_ButtonControlTypeId
+        if (element.CachedProcessId()? as u32 != button.pid && !frames_packaged_app(target))
+            || !CLICKABLE.contains(&element.CachedControlType()?)
             || !element.CachedIsControlElement()?.as_bool()
             || element.CachedIsOffscreen()?.as_bool()
             || element.CachedIsPassword()?.as_bool()
             || !element.CachedIsEnabled()?.as_bool()
             || [bounds.left, bounds.top, bounds.right, bounds.bottom] != button.bounds
-            || name.len() != button.label.len()
-            || !name.to_string().eq_ignore_ascii_case(button.label)
+            || name.to_string().to_lowercase() != button.label.to_lowercase()
         {
             return Err(E_FAIL.into());
         }
@@ -139,7 +146,7 @@ pub(crate) fn preview(target: &Target, label: &str, bounds: [i32; 4]) -> Result<
     let button = Button {
         window: target.window,
         pid: target.pid,
-        label: allowed_label(label, bounds)?,
+        label: clickable_label(label, bounds)?,
         bounds,
     };
     target.check()?;
@@ -187,19 +194,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_whole_navigation_labels_are_eligible() {
+    fn any_plain_visible_name_is_eligible() {
         let bounds = [-120, -300, -80, -284];
-        assert_eq!(allowed_label("Search", bounds).ok(), Some("search"));
-        assert_eq!(allowed_label("ZOOM IN", bounds).ok(), Some("zoom in"));
-        for label in [
-            "",
-            "Settings ",
-            "Search and send",
-            "Delete",
-            "New tab\0",
-            "ſearch",
-        ] {
-            assert!(matches!(allowed_label(label, bounds), Err(Failure::Denied)));
+        for label in ["Search", "ZOOM IN", "Delete", "Send (Ctrl-Enter)", "Søk", "Lagre som…"] {
+            assert_eq!(clickable_label(label, bounds).ok().as_deref(), Some(label));
+        }
+        for label in ["", "Settings ", " Settings", "New tab\0", "Hidden\u{202e}label", &"x".repeat(101)] {
+            assert!(matches!(clickable_label(label, bounds), Err(Failure::Denied)));
         }
     }
 
@@ -207,7 +208,7 @@ mod tests {
     fn empty_or_inverted_bounds_are_denied() {
         for bounds in [[1, 2, 1, 5], [0, 0, 1, 0], [2, 3, 1, 6], [0, 1, 2, -1]] {
             assert!(matches!(
-                allowed_label("settings", bounds),
+                clickable_label("settings", bounds),
                 Err(Failure::Denied)
             ));
         }

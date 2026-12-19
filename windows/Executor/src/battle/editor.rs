@@ -35,7 +35,7 @@ fn renderer(target: &Target) -> Result<HWND, Failure> {
     // direct renderer in this exact visible, unowned window and the same process.
     unsafe {
         let length = GetWindowTextW(window, &mut caption) as usize;
-        if activate::eligible(target)? != "Chrome_WidgetWin_0"
+        if activate::eligible(target, false)? != "Chrome_WidgetWin_0"
             || !caption[..length]
                 .iter()
                 .copied()

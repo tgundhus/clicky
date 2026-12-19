@@ -68,6 +68,23 @@ enum Action {
         pid: u32,
         text: String,
     },
+    Calculate {
+        window: isize,
+        pid: u32,
+        keys: String,
+    },
+    Minimize {
+        window: isize,
+        pid: u32,
+    },
+    Write {
+        window: isize,
+        pid: u32,
+        label: String,
+        text: String,
+        #[serde(default)]
+        append: bool,
+    },
     OutlookRestore {
         window: isize,
         pid: u32,
@@ -225,6 +242,17 @@ impl Session {
             Action::Notepad { window, pid, text } => {
                 crate::notepad::write(&target(window, pid), &text)
             }
+            Action::Calculate { window, pid, keys } => {
+                crate::calculator::press(&target(window, pid), &keys)
+            }
+            Action::Minimize { window, pid } => crate::activate::minimize(&target(window, pid)),
+            Action::Write {
+                window,
+                pid,
+                label,
+                text,
+                append,
+            } => crate::field::write(&target(window, pid), &label, &text, append),
             Action::OutlookCheck(view) => view.check(expires),
             Action::OutlookNavigate(view) => view.navigate(expires),
             Action::OutlookRestore { window, pid } => {

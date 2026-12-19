@@ -7,19 +7,27 @@ use windows::Win32::{
     Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
     Storage::Packaging::Appx::{GetApplicationUserModelId, GetPackageFamilyName},
     System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
     },
     UI::{
-        Input::KeyboardAndMouse::IsWindowEnabled,
+        Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_KEYBOARD, IsWindowEnabled, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+            SendInput, VIRTUAL_KEY,
+        },
         WindowsAndMessaging::{
-            FindWindowExW, GA_ROOTOWNER, GetAncestor, GetClassNameW, GetWindowInfo,
-            GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, WINDOWINFO,
-            WS_CHILD, WS_EX_TOOLWINDOW,
+            FindWindowExW, GA_ROOTOWNER, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowInfo, MSG,
+            PM_NOREMOVE, PeekMessageW,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow,
+            ShowWindowAsync, WINDOWINFO, WS_CHILD, WS_EX_TOOLWINDOW,
         },
     },
 };
-use windows::core::{Owned, PCWSTR, PWSTR, w};
+use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::UI::Shell::PropertiesSystem::{
+    IPropertyStore, SHGetPropertyStoreForWindow,
+};
+use windows::core::{BSTR, GUID, Owned, PCWSTR, PWSTR, w};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -106,7 +114,8 @@ pub(crate) fn package_id(process: HANDLE, application: bool) -> Result<String, F
     String::from_utf16(&id[..length as usize - 1]).map_err(|_| Failure::Denied)
 }
 
-pub(crate) fn eligible(target: &Target) -> Result<String, Failure> {
+// A minimized window is eligible only as the destination of a switch, which restores it.
+pub(crate) fn eligible(target: &Target, minimized: bool) -> Result<String, Failure> {
     let window = target.hwnd();
     let mut class = [0u16; 256];
     let mut cloaked = 0u32;
@@ -124,7 +133,7 @@ pub(crate) fn eligible(target: &Target) -> Result<String, Failure> {
             || info.dwExStyle.contains(WS_EX_TOOLWINDOW)
             || !IsWindowVisible(window).as_bool()
             || !IsWindowEnabled(window).as_bool()
-            || IsIconic(window).as_bool()
+            || (!minimized && IsIconic(window).as_bool())
             || DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).is_err()
             || cloaked != 0
         {
@@ -136,6 +145,33 @@ pub(crate) fn eligible(target: &Target) -> Result<String, Failure> {
         return Err(Failure::Changed);
     }
     String::from_utf16(&class[..len as usize]).map_err(|_| Failure::Denied)
+}
+
+// The shell records which packaged app a system frame window shows. It stays readable while the window is minimized.
+fn frame_app_id(window: HWND) -> Result<String, Failure> {
+    const APP_ID: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
+        pid: 5,
+    };
+    // SAFETY: The store and the value are owned here and released when they go out of scope.
+    unsafe {
+        let store: IPropertyStore =
+            SHGetPropertyStoreForWindow(window).map_err(|_| Failure::Changed)?;
+        let value = store.GetValue(&APP_ID).map_err(|_| Failure::Changed)?;
+        let text = BSTR::try_from(&value).map_err(|_| Failure::Changed)?;
+        Ok(text.to_string())
+    }
+}
+
+// Minimizing is the one thing done to a window that need not be in front. It is undone by opening the app again.
+pub(crate) fn minimize(target: &Target) -> Result<(), Failure> {
+    eligible(target, false)?;
+    let _process = process(target.pid)?;
+    // SAFETY: The handle is a visible top-level window that still belongs to the pinned process.
+    if !unsafe { ShowWindowAsync(target.hwnd(), SW_MINIMIZE) }.as_bool() {
+        return Err(Failure::Failed);
+    }
+    Ok(())
 }
 
 fn packaged_builtin(name: &str, path: &str, family: &str) -> bool {
@@ -180,7 +216,7 @@ fn calculator_child(window: HWND) -> Result<Owned<HANDLE>, Failure> {
 pub(crate) fn focus(origin: &Target, target: &Target, app: App) -> Result<(), Failure> {
     origin.check()?;
     let _origin = process(origin.pid)?;
-    let class = eligible(target)?;
+    let class = eligible(target, true)?;
     let destination = process(target.pid)?;
     let path = image(*destination)?;
     let mut _child = None;
@@ -203,8 +239,15 @@ pub(crate) fn focus(origin: &Target, target: &Target, app: App) -> Result<(), Fa
                     &expected.replace(r"\calc.exe", r"\ApplicationFrameHost.exe"),
                 )
             {
-                _child = Some(calculator_child(target.hwnd())?);
-                true
+                // Windows takes a minimized packaged app's content out of its frame. The frame still names the app.
+                // SAFETY: The handle was just verified as a visible top-level window of the system frame host.
+                if unsafe { IsIconic(target.hwnd()) }.as_bool() {
+                    frame_app_id(target.hwnd())?
+                        .starts_with("Microsoft.WindowsCalculator_8wekyb3d8bbwe!")
+                } else {
+                    _child = Some(calculator_child(target.hwnd())?);
+                    true
+                }
             } else {
                 packaged_builtin(&name, &path, &package_id(*destination, false)?)
             }
@@ -236,6 +279,13 @@ pub(crate) fn focus(origin: &Target, target: &Target, app: App) -> Result<(), Fa
                     target.expires,
                 )?);
                 true
+            } else if class == "ApplicationFrameWindow"
+                && path.eq_ignore_ascii_case(
+                    &launch::builtin_path("calculator")?
+                        .replace(r"\calc.exe", r"\ApplicationFrameHost.exe"),
+                )
+            {
+                frame_app_id(target.hwnd())? == current.id
             } else {
                 package_id(*destination, false)? == current.package
                     && package_id(*destination, true)? == current.id
@@ -258,7 +308,7 @@ pub(crate) fn focus(origin: &Target, target: &Target, app: App) -> Result<(), Fa
             true
         }
     };
-    if !matches || eligible(target)? != class {
+    if !matches || eligible(target, true)? != class {
         return Err(Failure::Changed);
     }
     origin.check()?;
@@ -267,10 +317,60 @@ pub(crate) fn focus(origin: &Target, target: &Target, app: App) -> Result<(), Fa
     }
     // SAFETY: Both processes remain pinned and the foreground origin was just rechecked.
     // Respect the OS foreground lock. The client separately verifies the resulting HWND/PID.
-    if !unsafe { SetForegroundWindow(target.hwnd()) }.as_bool() {
+    // SAFETY: The destination is the verified top-level window of the requested app.
+    if unsafe { IsIconic(target.hwnd()) }.as_bool() {
+        let _ = unsafe { ShowWindowAsync(target.hwnd(), SW_RESTORE) };
+    }
+    if !bring_forward(target.hwnd()) {
         return Err(Failure::ForegroundDenied);
     }
     Ok(())
+}
+
+// Windows sometimes refuses a switch even with the client's permission, for instance right after another
+// app took the foreground. Sharing the input state of the window in front for one call is the documented
+// way for a process to hand the foreground on, so one refused switch is tried again that way.
+fn bring_forward(window: HWND) -> bool {
+    // SAFETY: The destination was verified by the caller. Thread input is attached only for one
+    // attempt and always detached again. The key sent has no meaning to any app.
+    unsafe {
+        let ours = GetCurrentThreadId();
+        // A thread needs a message queue before its input can be attached.
+        let mut message = MSG::default();
+        let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+        for attempt in 0..5 {
+            if SetForegroundWindow(window).as_bool() || GetForegroundWindow() == window {
+                return true;
+            }
+            let theirs = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            if theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, true).as_bool() {
+                let switched = SetForegroundWindow(window).as_bool();
+                let _ = AttachThreadInput(ours, theirs, false);
+                if switched {
+                    return true;
+                }
+            }
+            if attempt == 2 {
+                // The last input then belongs to this process, which is what Windows asks for.
+                let key = |flags| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VIRTUAL_KEY(0xE8),
+                            dwFlags: flags,
+                            ..Default::default()
+                        },
+                    },
+                };
+                SendInput(
+                    &[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)],
+                    std::mem::size_of::<INPUT>() as i32,
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        GetForegroundWindow() == window
+    }
 }
 
 #[cfg(test)]

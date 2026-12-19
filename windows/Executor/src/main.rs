@@ -1,8 +1,10 @@
 mod activate;
 mod battle;
 mod button;
+mod calculator;
 mod catalog;
 mod favorite;
+mod field;
 mod input;
 mod launch;
 mod mattermost;

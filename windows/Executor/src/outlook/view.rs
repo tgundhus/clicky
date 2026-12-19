@@ -59,7 +59,7 @@ fn one_window(parent: HWND, class: PCWSTR) -> Result<HWND, Failure> {
 
 fn renderer(target: &Target) -> Result<(HWND, u32), Failure> {
     check_deadline(target.expires)?;
-    if activate::eligible(target)? != "Outlook Host" {
+    if activate::eligible(target, false)? != "Outlook Host" {
         return Err(Failure::Changed);
     }
     let widget = one_window(target.hwnd(), w!("Chrome_WidgetWin_0"))?;

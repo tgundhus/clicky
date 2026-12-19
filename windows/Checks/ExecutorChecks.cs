@@ -37,7 +37,7 @@ internal static class ExecutorChecks
         await Reject(engine.InstalledAsync(new("Example", "Test", "", @"C:\Fake\Example.exe", "--arbitrary"), default), true);
         foreach (string action in Commands.Labels.Keys)
             await Reject(engine.ShortcutAsync(default, action, default));
-        await Reject(engine.PreviewAsync(default, "Delete", new Rect(1, 1, 10, 10), default), true);
+        await Reject(engine.PreviewAsync(default, "Delete\n", new Rect(1, 1, 10, 10), default), true);
         await Reject(engine.ClickAsync(default, 1, default));
         await Reject(engine.RestoreOutlookAsync(default));
         await Reject(engine.ReturnOutlookAsync(default, 1));
