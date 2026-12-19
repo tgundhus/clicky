@@ -231,11 +231,11 @@
             <StackPanel x:Name="KeysPage" Visibility="Collapsed">
               <DockPanel>
                 <Border DockPanel.Dock="Right" CornerRadius="9" Background="#151619" Padding="3">
-                  <UniformGrid Columns="2" Width="156" KeyboardNavigation.DirectionalNavigation="Cycle">
+                  <UniformGrid Columns="2" Width="234" KeyboardNavigation.DirectionalNavigation="Cycle">
                     <RadioButton x:Name="HoldVoice" GroupName="VoiceMode" Content="Hold" Checked="ChangeVoiceMode"
                                  AutomationProperties.HelpText="Hold the voice shortcut while speaking. Release to finish."/>
-                    <RadioButton x:Name="ToggleVoice" GroupName="VoiceMode" Content="Toggle" Checked="ChangeVoiceMode"
-                                 AutomationProperties.HelpText="Press the voice shortcut to start. Press it again to finish."/>
+                    <RadioButton x:Name="ToggleVoice" GroupName="VoiceMode" Content="Active listening" Checked="ChangeVoiceMode"
+                                 AutomationProperties.HelpText="Press the voice shortcut once. Glide runs each command when you pause and keeps listening. Press it again to stop."/>
                   </UniformGrid>
                 </Border>
                 <TextBlock Text="Voice shortcut" VerticalAlignment="Center" FontWeight="SemiBold"/>
@@ -246,7 +246,7 @@
                     <Setter Property="Text" Value="Hold the keys while you speak. Release to finish."/>
                     <Style.Triggers>
                       <DataTrigger Binding="{Binding IsChecked, ElementName=ToggleVoice}" Value="True">
-                        <Setter Property="Text" Value="Press once to start listening. Press again to finish."/>
+                        <Setter Property="Text" Value="Press once and speak. Glide runs each command when you pause and keeps listening while it works. Press again to stop."/>
                       </DataTrigger>
                     </Style.Triggers>
                   </Style>
@@ -354,6 +354,9 @@
                               AutomationProperties.HelpText="Share up to 10 exchanges from this window with the same provider. Glide keeps up to 4,000 characters for five minutes after the last reply. Earlier screenshots aren’t sent again."/>
                     <CheckBox x:Name="ShareWindow" Content="Include a screenshot for screen questions" Click="ChangeSharing"
                               ToolTip="{StaticResource ProviderHint}"/>
+                    <CheckBox x:Name="ShareScreen" Content="Show the whole monitor, not only the window in front" Click="ChangeSharing"
+                              ToolTip="{StaticResource ProviderHint}"
+                              AutomationProperties.HelpText="The screenshot shows everything on the monitor that the window in front is on, and the names of your running apps are sent with it. Other windows, chats and mail on that monitor can be in the picture. When a password manager, a private browser window or another window Glide never shares is showing there, only the window in front is captured."/>
                     <CheckBox x:Name="AutoPlan" Content="Auto-plan unfamiliar tasks this session" Click="ChangeScreenGrant"
                               ToolTip="{StaticResource ProviderHint}"/>
                   </StackPanel>
@@ -431,6 +434,13 @@
                            ToolTip="{StaticResource ProviderHint}" AutomationProperties.HelpText="{Binding (AutomationProperties.HelpText), ElementName=ClientArgs}"/>
                 <TextBox x:Name="ClientArgs" MaxLength="192" AutomationProperties.Name="Client arguments"
                          ToolTip="{StaticResource ProviderHint}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"/>
+                <StackPanel x:Name="ClientSourcesField">
+                  <TextBlock Style="{StaticResource FieldLabel}" Text="Connectors for questions" Margin="0,12,0,6"/>
+                  <TextBox x:Name="ClientSources" MaxLength="256" AutomationProperties.Name="Connectors for questions"
+                           ToolTip="Names of Claude connectors that Claude may read from when you ask a question, separated by commas. For example: Atlassian, HubSpot. Claude may only look things up. Leave empty to give Claude no tools."
+                           AutomationProperties.HelpText="Names of Claude connectors that Claude may read from when you ask a question, separated by commas. Claude may only look things up. Leave empty to give Claude no tools."
+                           ToolTipService.ShowsToolTipOnKeyboardFocus="True"/>
+                </StackPanel>
                 <DockPanel LastChildFill="False" Margin="0,15,0,0">
                   <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="Check and save" x:Name="SaveClient" Click="SaveClientOptions"/>
                   <Button Content="Restore defaults" Click="RestoreClient"/>

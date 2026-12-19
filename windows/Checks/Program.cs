@@ -21,6 +21,12 @@ internal static class Program
         {
             try
             {
+                if (args is ["--plan-window"])
+                {
+                    LiveEverydayChecks.ShowPlanWindow();
+                    application.Shutdown(0);
+                    return;
+                }
                 if (args is ["--check-loopback"])
                 {
                     await Task.Run(MeetingCaptureChecks.CheckLoopbackAsync);
@@ -45,12 +51,69 @@ internal static class Program
                     application.Shutdown(0);
                     return;
                 }
+                if (args is ["--check-roles"])
+                {
+                    await AppRoleChecks.RunAsync();
+                    application.Shutdown(0);
+                    return;
+                }
+                if (args is ["--live-form"] or ["--live-form", _])
+                {
+                    await TextEntryChecks.LiveAsync(args.Length == 2 ? args[1] : null);
+                    application.Shutdown(0);
+                    return;
+                }
+                if (args is ["--live-mail", var mailProvider, var mailTo, var mailBody])
+                {
+                    await TextEntryChecks.LiveMailAsync(mailProvider, mailTo, mailBody);
+                    application.Shutdown(0);
+                    return;
+                }
+                if (args is ["--live-sums"] or ["--live-note"] or ["--live-question", _] or ["--live-plan", _])
+                {
+                    if (args[0] == "--live-sums") await LiveEverydayChecks.SumsAsync();
+                    else if (args[0] == "--live-plan" && args[1] == "switch") await LiveEverydayChecks.SwitchAsync();
+                    else if (args[0] == "--live-plan") await LiveEverydayChecks.PlanAsync(args[1]);
+                    else if (args[0] == "--live-note") await LiveEverydayChecks.NoteAsync();
+                    else if (args[1].StartsWith("prompt:", StringComparison.Ordinal)) await LiveEverydayChecks.PromptAsync(args[1][7..]);
+                    else if (args[1].StartsWith("switch:", StringComparison.Ordinal)) await LiveEverydayChecks.SwitchesAsync(args[1][7..]);
+                    else if (args[1] == "monitor") await LiveEverydayChecks.MonitorAsync();
+                    else if (args[1].StartsWith("app:", StringComparison.Ordinal)) await LiveEverydayChecks.AppAsync(args[1][4..]);
+                    else if (args[1].StartsWith("sources:", StringComparison.Ordinal)) await LiveEverydayChecks.SourcesAsync(args[1][8..]);
+                    else await LiveEverydayChecks.QuestionAsync(args[1]);
+                    application.Shutdown(0);
+                    return;
+                }
+                if (args is ["--replay-session"])
+                {
+                    Console.WriteLine(await NaturalSpeechChecks.ReplaySessionAsync(print: true));
+                    application.Shutdown(0);
+                    return;
+                }
+                if (args is ["--check-natural-speech", ..])
+                {
+                    await NaturalSpeechChecks.RunAsync(print: args.Length > 1);
+                    application.Shutdown(0);
+                    return;
+                }
+                if (args is ["--check-model-plan"])
+                {
+                    await ModelPlanChecks.RunAsync();
+                    application.Shutdown(0);
+                    return;
+                }
                 if (args is ["--check-mail-plan"])
                 {
                     await OutlookWindowChecks.RunAsync();
                     await MailPlanChecks.RunAsync();
                     await TodayAgendaChecks.RunAsync();
                     await CapabilityRankerChecks.RunAsync();
+                    application.Shutdown(0);
+                    return;
+                }
+                if (args is ["--check-active-listening"])
+                {
+                    await SpeechEndpointChecks.RunAsync();
                     application.Shutdown(0);
                     return;
                 }
@@ -149,6 +212,12 @@ internal static class Program
                     application.Shutdown(0);
                     return;
                 }
+                if (args is ["--speech-hear", var hearMode, _, ..])
+                {
+                    await SpeechBenchmark.HearAsync(hearMode, args[2..]);
+                    application.Shutdown(0);
+                    return;
+                }
                 if (args is ["--speech-benchmark", var mode])
                 {
                     await SpeechBenchmark.RunAsync(mode);
@@ -197,10 +266,12 @@ internal static class Program
                 await ExecutorChecks.RunAsync();
                 await DesktopChecks.RunAsync();
                 await ShortcutChecks.RunAsync();
+                await SpeechEndpointChecks.RunAsync();
                 await MeetingChecks.RunAsync(args is ["--render", var pictures] ? pictures : null);
                 TrayChecks.Run(args is ["--render", var destination] ? destination : null);
                 await InstallerChecks.RunAsync();
                 await AppCatalogChecks.RunAsync();
+                await AppRoleChecks.RunAsync();
                 await MailboxChecks.RunAsync();
                 OutlookProfileChecks.Run();
                 MailRecognitionChecks.Run();
@@ -269,6 +340,10 @@ internal static class Program
     {
         await CheckScreenAsync();
         WorkflowPlanChecks.Run();
+        await ModelPlanChecks.RunAsync();
+        SpokenRequestChecks.Run();
+        TextEntryChecks.Run();
+        await NaturalSpeechChecks.RunAsync();
         ProgressTrackChecks.Run();
         await WorkflowAppChecks.RunAsync();
         await BrowserEvidenceChecks.RunAsync();

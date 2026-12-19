@@ -1,4 +1,4 @@
-Glide for Windows    0.9.0 beta 17
+Glide for Windows    0.9.0 beta 39
 Private test build for Windows 11 on Intel or AMD x64
 
 Getting started
@@ -21,8 +21,11 @@ Your first minute
      and check Shortcuts for the keys Glide registered.
   3. Hold the talk shortcut, normally Ctrl + Shift + Space, say
      "What time is it?" and release. Let the model finish loading first.
-     In Settings > Shortcuts, choose Toggle to press once to start
-     and again to finish. The mode saves immediately. Esc cancels.
+     In Settings > Shortcuts, choose Active listening to press once
+     and keep talking. Glide runs each command when you pause and
+     keeps listening while it works, so you can say the next one.
+     Press again to stop. Esc cancels. It also stops by itself after
+     two quiet minutes. The mode saves immediately.
      If Windows denies access, check Privacy & security > Microphone
      for desktop apps. For slower PCs, select English or Norwegian
      instead of Auto-detect. Vosk is a lighter English option.

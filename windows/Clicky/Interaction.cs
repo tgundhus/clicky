@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,6 +26,16 @@ public partial class Companion
     private (Destination Target, string Label, long Time)? pointed;
     private bool listening, finishing, busy, reviewing;
     private readonly DispatcherTimer speechLimit = new() { Interval = TimeSpan.FromSeconds(30) };
+    private const string ListeningForCommand = "Listening · pause to run";
+    private static readonly TimeSpan QuietLimit = TimeSpan.FromMinutes(2);
+    // Active listening: handsFree while the session runs, continuousCapture while its microphone is open,
+    // stopRequested once the user has ended it and only the commands already spoken remain.
+    private bool handsFree, continuousCapture, stopRequested, followUpSpeech;
+    private int captureAttempt;
+    private long lastSpeechTime, speechPausedAt;
+    private string? spokenLanguage;
+    private readonly SpokenQueue spokenQueue = new();
+    private readonly DispatcherTimer followUp = new() { Interval = TimeSpan.FromMilliseconds(350) };
 
     private void SetBusy(bool value)
     {
@@ -35,8 +46,7 @@ public partial class Companion
         if (busy && !listening) activityDelay.Start();
         shortcuts.ListenForStop(busy || speaking);
         Request.IsReadOnly = busy;
-        Talk.Visibility = !busy || listening ? Visibility.Visible : Visibility.Collapsed;
-        Talk.Background = listening ? Brushes.RoyalBlue : Brushes.Transparent;
+        ShowMicrophone();
         UpdateButtons();
         Stop.Visibility = busy || speaking ? Visibility.Visible : Visibility.Collapsed;
         Brand.Expression = listening ? Mascot.Face.Listening : speaking ? Mascot.Face.Speaking : Mascot.Face.Idle;
@@ -72,7 +82,11 @@ public partial class Companion
         Asked.ToolTip = null;
         speaker.Stop();
         speaking = false;
-        if (listening || finishing) voice.Cancel();
+        if (listening || finishing)
+        {
+            voice.Cancel();
+            continuousCapture = false;
+        }
         listening = finishing = reviewing = false;
         pendingTarget = null;
         Options.Children.Clear();
@@ -82,8 +96,31 @@ public partial class Companion
         pointer?.Clear();
     }
 
+    private void EndHandsFree()
+    {
+        handsFree = false;
+        stopRequested = false;
+        followUpSpeech = false;
+        spokenQueue.Clear();
+        followUp.Stop();
+        if (continuousCapture)
+        {
+            continuousCapture = false;
+            voice.Cancel();
+        }
+        ShowMicrophone();
+    }
+
+    // The microphone button stays lit for as long as Glide can hear, also while it works on a command.
+    private void ShowMicrophone()
+    {
+        Talk.Visibility = !busy || listening || continuousCapture ? Visibility.Visible : Visibility.Collapsed;
+        Talk.Background = listening || continuousCapture ? Brushes.RoyalBlue : Brushes.Transparent;
+    }
+
     private void Cancel()
     {
+        EndHandsFree();
         awaitingDraft = null;
         Reset();
         Request.Clear();
@@ -150,21 +187,53 @@ public partial class Companion
     }
 
     private string VoiceKeyHint => shortcuts.TalkKey is not string key ? "Click the microphone to talk." :
-        preferences.VoiceToggle ? $"Press {key} to start and again to finish." : $"Hold {key} to talk.";
+        preferences.VoiceToggle ? $"Press {key} and speak. Each pause runs a command. Press again to stop." : $"Hold {key} to talk.";
 
-    private void VoiceKeyPressed() => shortcuts.PressVoice(preferences.VoiceToggle, listening, finishing,
-        () => { BeginSpeech(); return listening; }, FinishSpeech);
+    // While Glide speaks or shows a choice the microphone is closed, so the voice key starts over instead of stopping.
+    private bool CanStopListening => handsFree && (continuousCapture || busy);
+
+    private void VoiceKeyPressed()
+    {
+        if (CanStopListening)
+        {
+            StopListening();
+            return;
+        }
+        shortcuts.PressVoice(preferences.VoiceToggle, listening, finishing,
+            () => { BeginSpeech(); return listening; }, FinishSpeech);
+    }
 
     private void ToggleSpeech(object sender, RoutedEventArgs args)
     {
         if (!voice.Ready && voiceStatus != "Loading") { OpenModels(sender, args); return; }
-        if (listening) FinishSpeech();
+        if (CanStopListening) StopListening();
+        else if (listening) FinishSpeech();
         else BeginSpeech();
+    }
+
+    // Pressing again ends active listening. Glide stops hearing, and still runs what was already said.
+    private async void StopListening()
+    {
+        if (stopRequested) return;
+        stopRequested = true;
+        if (continuousCapture)
+        {
+            continuousCapture = false;
+            ShowMicrophone();
+            if (listening) SetStatus("Transcribing");
+            string text = await voice.FinishAsync();
+            if (disposed || !handsFree || !stopRequested) return;
+            if (text.Length != 0) QueueSpoken(text, voice.RecognizedLanguage);
+        }
+        if (!listening) ScheduleFollowUp();
+        else if (spokenQueue.Count > 0) RunNextSpoken();
+        else Cancel();
     }
 
     private async void BeginSpeech()
     {
         if (listening) return;
+        EndHandsFree();
         long start = Stopwatch.GetTimestamp();
         if (runningPlan is { } control)
         {
@@ -199,10 +268,20 @@ public partial class Companion
         var token = active.Token;
         try
         {
-            if (!await voice.StartAsync() || token.IsCancellationRequested || !listening) return;
+            // Active listening: one recording stays open, and each pause in it is a command.
+            bool activeListening = preferences.VoiceToggle;
+            if (!await voice.StartAsync(activeListening) || token.IsCancellationRequested || !listening) return;
             timings.End(SessionTimings.Stage.Capture, start);
-            SetStatus(preferences.VoiceToggle && shortcuts.TalkKey is string key
-                ? $"Listening · {key.Replace(" ", "")} to finish" : "Listening…");
+            handsFree = continuousCapture = activeListening;
+            if (activeListening)
+            {
+                // Only a single dictation has a time limit. Active listening ends after a long silence instead.
+                speechLimit.Stop();
+                lastSpeechTime = Environment.TickCount64;
+                followUpSpeech = false;
+                ShowMicrophone();
+            }
+            SetStatus(activeListening ? ListeningForCommand : "Listening…");
             pointer.Tell("Listening…", true);
         }
         catch (InvalidOperationException)
@@ -214,6 +293,7 @@ public partial class Companion
 
     internal void SpeechInterrupted(string reason)
     {
+        EndHandsFree();
         // A failed recording is not a new conversation. Keep the original destination and deadline.
         Reset();
         Request.Clear();
@@ -245,16 +325,32 @@ public partial class Companion
             SpeechInterrupted("I didn’t catch that. Try again or type instead.");
             return;
         }
+        timings.End(SessionTimings.Stage.Transcription, start);
+        spokenLanguage = voice.RecognizedLanguage;
+        UseTranscript(text, start);
+    }
+
+    private void UseTranscript(string text, long released)
+    {
         if (!CanUseTranscript(speechTarget, destination, handle, Desktop.Foreground()))
         {
+            if (handsFree)
+            {
+                // Active listening carries on: only this one command is dropped.
+                Reset();
+                Request.Clear();
+                Note("I couldn’t tell which window that was for. Say it again.");
+                ScheduleFollowUp();
+                return;
+            }
             Cancel();
             Note("The active window changed during dictation. Ask again.");
             return;
         }
-        timings.End(SessionTimings.Stage.Transcription, start);
         Request.Text = text;
         if (preferences.ReviewVoice)
         {
+            EndHandsFree();
             SetBusy(false);
             reviewingSpeech = true;
             speechReviewTime = Environment.TickCount64;
@@ -265,7 +361,7 @@ public partial class Companion
                 : $"Review for {speechTarget.Name ?? "Desktop"}. Press Enter to continue.");
             return;
         }
-        Run(text, true, start);
+        Run(text, true, released);
     }
 
     internal static bool CanUseTranscript(Destination original, Destination current, IntPtr panel, IntPtr foreground) =>
@@ -307,7 +403,20 @@ public partial class Companion
     private void Run(string text, bool fromVoice, long released = 0, bool includeWindow = false)
     {
         long started = fromVoice ? released : Stopwatch.GetTimestamp();
+        // A dictated message keeps every word.
+        if (awaitingDraft == null) text = Commands.NaturalRequest(text);
         if (fromVoice && awaitingDraft == null) text = Commands.SpokenRequest(text);
+        // "Put it in focus" after "open Spotify" means Spotify.
+        if (awaitingDraft == null && lastNamedApp != null &&
+            Commands.FocusTarget(text) is { Name: "it" or "that" or "this" or "den" or "det" or "denne" })
+            text = "switch to " + lastNamedApp;
+        else if (awaitingDraft == null && Commands.ImmediateShortcut(text, false) == null && Commands.FocusTarget(text) is { } focus &&
+            (focus.NamesWindow || apps.Exact(focus.Name) != null || AppRoles.Named(focus.Name) != null))
+            text = "switch to " + focus.Name;
+        if (awaitingDraft == null && System.Text.RegularExpressions.Regex.Match(Commands.StripCourtesy(Commands.Normalize(text)),
+                @"^(?:open|start|launch|switch to|åpne|start|bytt til) (?:the |my )?(.+)$") is { Success: true } opened &&
+            (apps.Exact(opened.Groups[1].Value) != null || AppRoles.Named(opened.Groups[1].Value) != null))
+            lastNamedApp = opened.Groups[1].Value;
         spokenInput = fromVoice;
         bool textOnly = omitWindow && !includeWindow;
         var target = fromVoice ? speechTarget : destination;
@@ -343,9 +452,10 @@ public partial class Companion
                 await Perform(target, shortcut, token);
                 return;
             }
-            requestLanguage = ReplyLanguage.Resolve(text, fromVoice ? voice.RecognizedLanguage : null,
+            requestLanguage = ReplyLanguage.Resolve(text, fromVoice ? spokenLanguage : null,
                 fromVoice ? VoiceMode : null);
             if (paused != null && await RedirectAsync(paused, text, target, token)) return;
+            if (awaitingDraft == null && await TryMailComposeAsync(text, token)) return;
             if (awaitingDraft == null && MessagePolicy.MailBody(text) is { } email)
             {
                 ClearConversation();
@@ -360,7 +470,7 @@ public partial class Companion
             if (awaitingDraft == null && MailPlan.Parse(text) is { } plan)
             {
                 timings.End(SessionTimings.Stage.Decision, mailStart);
-                await RouteMailAsync(plan, target, token);
+                await RouteMailAsync(plan, target, token, text);
                 return;
             }
             if (awaitingDraft == null && Commands.Normalize(text) is "vis logg" or "vis teams-logg" or "show log" or "show teams log")
@@ -369,6 +479,13 @@ public partial class Companion
                 AnswerHost.ScrollToHome();
                 return;
             }
+            if (awaitingDraft == null && await TrySumAsync(text, target, token)) return;
+            if (awaitingDraft == null && await TryPressSendAsync(text, target, token)) return;
+            if (awaitingDraft == null && await TryMinimizeAsync(text, target, token)) return;
+            if (awaitingDraft == null && await TryAssistantPromptAsync(text, target, token)) return;
+            if (awaitingDraft == null && await TryWriteAsync(text, target, token)) return;
+            if (awaitingDraft == null && await TryNewsAsync(text, token)) return;
+            if (awaitingDraft == null && await TryWebSearchAsync(text, target, token)) return;
             if (awaitingDraft == null && await RecallAsync(text, target, token)) return;
             if (awaitingDraft == null && preferences.AutoAsk && preferences.HasProvider &&
                 Commands.Normalize(text).TrimEnd('?') is "yes" or "no" or "ja" or "nei" &&
@@ -448,11 +565,15 @@ public partial class Companion
                     break;
                 case Route.Clarify:
                     if (await TryScreenTaskAsync(target, text, token)) break;
+                    if (await TryModelPlanAsync(target, text, token)) break;
                     AskAction(target, text, null);
                     break;
                 case Route.Unknown:
                     if (await TryScreenTaskAsync(target, text, token)) break;
-                    await AskUnmatchedAsync(target, text, visual: false, token);
+                    if (await TryModelPlanAsync(target, text, token)) break;
+                    // A spoken question is usually about what the user is looking at, such as a headline they read out.
+                    // Where screenshots are allowed, the provider sees that window with the question.
+                    await AskUnmatchedAsync(target, text, visual: SeesWindow(spokenInput, preferences, text, target), token);
                     break;
             }
         });
@@ -472,6 +593,9 @@ public partial class Companion
         {
             pointer?.Clear();
             string reason = error is InvalidOperationException ? error.Message : "Couldn’t complete the request.";
+            // The steps said in the same breath depended on this one, so they do not run.
+            int skipped = followUpSpeech ? spokenQueue.DropRest(spokenQueue.Running) : 0;
+            if (skipped > 0) reason += skipped == 1 ? " I skipped the step after it." : $" I skipped the {skipped} steps after it.";
             if (recoveryMessage is { } message) RecoverMessage(reason, message);
             else Note(reason);
         }
@@ -480,8 +604,13 @@ public partial class Companion
         {
             if (!token.IsCancellationRequested && !disposed && !reviewing && !listening && !finishing)
                 SetBusy(false);
+            ScheduleFollowUp();
         }
     }
+
+    internal static bool SeesWindow(bool spoken, Preferences settings, string text, Destination target) =>
+        spoken && settings.Context && settings.ShareWindow && target.Window != IntPtr.Zero &&
+        QuestionScope.MayAskAutomatically(text, target, visual: true);
 
     private void Done(string response)
     {
@@ -507,8 +636,9 @@ public partial class Companion
         string label = decision.Detail;
         await target.RestoreAsync(handle, token);
         Hide();
-        Rect bounds = await Desktop.LocateAsync(target.Window, label, token);
+        (label, Rect bounds) = await Desktop.LocateControlAsync(target.Window, label, token);
         token.ThrowIfCancellationRequested();
+        if (Commands.AsksFirst(label) || !ScreenPlanRunner.EligibleWindow(target)) direct = false;
         pointer.Point(bounds, label);
         pointed = (target, label, Environment.TickCount64);
         Request.Clear();
@@ -585,6 +715,14 @@ public partial class Companion
         if (speaking) return;
         var token = active.Token;
         speaking = true;
+        // The microphone would transcribe Glide's own voice. Commands that ended before it still run afterwards.
+        if (continuousCapture)
+        {
+            continuousCapture = false;
+            listening = false;
+            _ = voice.FinishAsync();
+            ShowMicrophone();
+        }
         if (remainder == null) SetBusy(false);
         SetStatus(requestLanguage == "no" ? "Leser opp" : "Speaking");
         pointer.Speak(answer);
@@ -602,6 +740,242 @@ public partial class Companion
         speaking = false;
         pointer.Clear();
         if (!busy) SetBusy(false);
+        ScheduleFollowUp();
+    }
+
+    private void OnSpeechPaused(bool spoke)
+    {
+        if (!handsFree || !continuousCapture) return;
+        if (spoke)
+        {
+            speechPausedAt = Stopwatch.GetTimestamp();
+            if (listening) SetStatus("Transcribing");
+        }
+        // Active listening stays on between commands. A forgotten microphone closes after two quiet minutes.
+        else if (listening && Environment.TickCount64 - lastSpeechTime >= QuietLimit.TotalMilliseconds)
+        {
+            Cancel();
+            Note("Active listening stopped after two quiet minutes. Press the voice shortcut to start again.");
+        }
+    }
+
+    private string? lastNamedApp;
+    private string? unfinishedSpeech;
+    private long unfinishedSpeechTime;
+
+    // One command of an active listening session. The microphone is still open, so the next one can already be on its way.
+    private void OnSpeechHeard(string text, string? language)
+    {
+        if (!handsFree) return;
+        if (text.Length == 0 || awaitingDraft == null && Commands.IsThinkingAloud(text))
+        {
+            // Noise tripped the pause detector, or the user was thinking aloud.
+            if (!listening || !continuousCapture) return;
+            Request.Clear();
+            SetStatus(ListeningForCommand);
+            return;
+        }
+        lastSpeechTime = Environment.TickCount64;
+        if (speechPausedAt != 0) timings.End(SessionTimings.Stage.Transcription, speechPausedAt);
+        if (reviewing)
+        {
+            // A question is on screen. Only a spoken yes or no is an answer to it; nothing else said now may run.
+            AnswerReview(SpokenInput.Answer(text));
+            return;
+        }
+        if (awaitingDraft == null && spokenQueue.Repeats(text, Environment.TickCount64)) return;
+        // "Stop" said while a command runs ends that command and everything waiting behind it, at once.
+        if (awaitingDraft == null && busy && !listening && Commands.CancelsWork(text))
+        {
+            StopSpokenWork();
+            return;
+        }
+        // A pause in the middle of a sentence cuts it in two: "Search for" … "cute cats". Join the halves.
+        if (unfinishedSpeech is { } firstHalf && Environment.TickCount64 - unfinishedSpeechTime < 8000) text = firstHalf + " " + text;
+        unfinishedSpeech = null;
+        if (awaitingDraft == null && Commands.IsUnfinished(text))
+        {
+            unfinishedSpeech = text.TrimEnd('.', '!', '?', ',', '…', ' ');
+            unfinishedSpeechTime = Environment.TickCount64;
+            speechPausedAt = 0;
+            if (listening && continuousCapture)
+            {
+                Request.Text = unfinishedSpeech + " …";
+                SetStatus(ListeningForCommand);
+            }
+            return;
+        }
+        // "No, open Outlook instead" said while the corrected command still waits takes its place.
+        if (awaitingDraft == null && busy && !listening && SpokenInput.Correction(text) is { } corrected)
+        {
+            if (!spokenQueue.ReplaceLast(corrected, language, speechPausedAt != 0 ? speechPausedAt : Stopwatch.GetTimestamp()))
+                QueueSpoken(corrected, language);
+            ShowQueued();
+            speechPausedAt = 0;
+            ScheduleFollowUp();
+            return;
+        }
+        // Several commands in one breath run one after another, unless Glide already knows the sentence as one request.
+        if (awaitingDraft == null && SpokenInput.Split(text) is { Length: > 1 } commands && !HandledWhole(text))
+        {
+            int sentence = spokenQueue.NewGroup();
+            foreach (string command in commands) QueueSpoken(command, language, sentence);
+        }
+        else QueueSpoken(text, language);
+        speechPausedAt = 0;
+        if (listening) RunNextSpoken();
+        else ScheduleFollowUp();
+    }
+
+    // A sentence that one of the whole-sentence readers takes (mail, a message, text to write, a verified
+    // sequence of steps) is left in one piece: those keep their own checks between steps.
+    private bool HandledWhole(string text)
+    {
+        string request = Commands.SpokenRequest(Commands.NaturalRequest(Commands.ContinuedRequest(text)));
+        if (MailCompose.Parse(request) != null || MailPlan.Parse(request) != null || AssistantPrompt.Parse(request) != null ||
+            ChatIntent.Parse(request) != null || TextEntry.Parse(request) != null) return true;
+        try { return WorkflowPlan.Parse(request, destination, apps, preferences, nameMemory.Entries, whole: true) != null; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    private void AnswerReview(bool? answer)
+    {
+        speechPausedAt = 0;
+        if (answer == null)
+        {
+            SetStatus("Say yes or no");
+            return;
+        }
+        var buttons = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.OfType<Button>(Options.Children));
+        var chosen = answer == true ? Array.Find(buttons, button => button.Style == (Style)FindResource("Primary"))
+            : Array.Find(buttons, button => button.Tag as string == "Cancel");
+        if (chosen != null) chosen.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        else if (answer == false) Cancel();
+        else SetStatus("Choose one of the buttons");
+    }
+
+    private void QueueSpoken(string text, string? language, int sentence = 0)
+    {
+        spokenQueue.Add(text, language, speechPausedAt != 0 ? speechPausedAt : Stopwatch.GetTimestamp(), sentence);
+        ShowQueued();
+    }
+
+    private void StopSpokenWork()
+    {
+        spokenQueue.Clear();
+        unfinishedSpeech = null;
+        speechPausedAt = 0;
+        Reset();
+        Request.Clear();
+        ScheduleFollowUp();
+    }
+
+    private async void RunNextSpoken()
+    {
+        var (text, language, paused) = spokenQueue.Next();
+        var token = active.Token;
+        listening = false;
+        if (runningPlan?.Ready is { } boundary)
+        {
+            finishing = true;
+            await boundary;
+            if (token.IsCancellationRequested) return;
+            finishing = false;
+        }
+        // A spoken command applies to the window in front when it runs: the user may have moved on while talking,
+        // and the previous command may have just opened a window. Between two windows there is briefly none in front.
+        for (int attempt = 0; attempt < 10 && Desktop.Foreground() == IntPtr.Zero; attempt++)
+        {
+            await Task.Delay(50);
+            if (token.IsCancellationRequested) return;
+        }
+        var current = Destination.Capture(handle, destination);
+        if (destination != current)
+        {
+            ClearConversation();
+            destination = current;
+        }
+        speechTarget = destination;
+        speechWorkspace = preferences.Context ? context.Peek(destination)?.Workspace : null;
+        followUpSpeech = true;
+        // A dictated message keeps every word.
+        if (awaitingDraft == null) text = Commands.ContinuedRequest(text);
+        spokenLanguage = language;
+        UseTranscript(text, paused);
+    }
+
+    private async void StartContinuousCapture()
+    {
+        if (!handsFree || stopRequested || continuousCapture || speaking || disposed) return;
+        continuousCapture = true;
+        int attempt = ++captureAttempt;
+        ShowMicrophone();
+        voice.Hint = SpellingHints();
+        try
+        {
+            if (await voice.StartAsync(true) || attempt != captureAttempt || !continuousCapture) return;
+            continuousCapture = false;
+            ShowMicrophone();
+        }
+        catch (InvalidOperationException) { EndHandsFree(); }
+    }
+
+    private bool CanFollowUp()
+    {
+        if (!handsFree || busy || speaking || listening || finishing) return false;
+        if (reviewingSpeech || awaitingDraft != null || runningPlan != null || remaining != null || Settings.IsVisible ||
+            reviewing && stopRequested)
+        {
+            EndHandsFree();
+            return false;
+        }
+        if (!reviewing) return true;
+        // A choice on screen needs an answer first, and nothing said meanwhile may run. The microphone stays open
+        // so that a spoken yes or no can answer it.
+        spokenQueue.Clear();
+        followUp.Stop();
+        return false;
+    }
+
+    private void ScheduleFollowUp()
+    {
+        if (!CanFollowUp()) return;
+        followUp.Stop();
+        followUp.Start();
+    }
+
+    private void FollowUp()
+    {
+        followUp.Stop();
+        if (!CanFollowUp()) return;
+        if (spokenQueue.Count > 0)
+        {
+            RunNextSpoken();
+            StartContinuousCapture();
+            return;
+        }
+        if (stopRequested)
+        {
+            EndHandsFree();
+            SetStatus();
+            return;
+        }
+        CaptureTarget();
+        StartContinuousCapture();
+        if (!continuousCapture)
+        {
+            EndHandsFree();
+            return;
+        }
+        // The names worth recognising follow the window that is in front now.
+        voice.SetCurrentHint(SpellingHints());
+        listening = true;
+        lastSpeechTime = Environment.TickCount64;
+        Reveal();
+        SetBusy(true);
+        Request.Clear();
+        SetStatus(ListeningForCommand);
+        pointer.ListenAfterFeedback("Listening…");
     }
 
 }

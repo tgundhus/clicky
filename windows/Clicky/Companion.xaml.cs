@@ -116,10 +116,23 @@ public partial class Companion : Window, IDisposable
             Request.CaretIndex = text.Length;
             pointer.Tell(text, true);
         });
+        voice.Paused += (generation, spoke) => Dispatcher.BeginInvoke(() =>
+        {
+            if (disposed || !voice.IsCurrent(generation)) return;
+            OnSpeechPaused(spoke);
+        });
+        voice.Heard += (generation, text, language) => Dispatcher.BeginInvoke(() =>
+        {
+            if (disposed || !voice.IsCurrent(generation)) return;
+            OnSpeechHeard(text, language);
+        });
+        followUp.Tick += (_, _) => FollowUp();
         voice.Error += (generation, error) => Dispatcher.BeginInvoke(() =>
         {
-            if (disposed || (!listening && !finishing) || !voice.IsCurrent(generation)) return;
-            SpeechInterrupted(error);
+            if (disposed || !voice.IsCurrent(generation)) return;
+            if (listening || finishing) SpeechInterrupted(error);
+            // The microphone failed in the background. The command that is running carries on.
+            else if (continuousCapture) EndHandsFree();
         });
         UpdateModels();
         Open();
@@ -195,9 +208,16 @@ public partial class Companion : Window, IDisposable
         if (!busy && !reviewing && !speaking) SetStatus();
     }
 
+    private string? activity;
+
+    private void ShowQueued()
+    {
+        if (busy && !listening && activity != null) ActivityStatus.Text = spokenQueue.Describe(activity);
+    }
+
     private void SetStatus(string? value = null)
     {
-        if (busy && value != null) ActivityStatus.Text = value;
+        if (busy && value != null) ActivityStatus.Text = spokenQueue.Describe(activity = value);
         Brand.ToolTip = value ?? $"Drag to move  ·  {destination.Name ?? "Desktop"}";
         if (Request.Text.Length == 0) Hint.Text = value ?? (awaitingDraft is { } draft
             ? draft.Body != null ? "@username" : $"Message {draft.Recipient}" : remaining?.Hint ?? "Ask Glide");
@@ -442,6 +462,7 @@ public partial class Companion : Window, IDisposable
         shortcuts.Dispose();
         active.Cancel();
         speaker.Dispose();
+        EndHandsFree();
         voice.Dispose();
         pointer?.Dispose();
         model.Dispose();
