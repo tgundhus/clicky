@@ -39,11 +39,47 @@ internal static class SpeechBenchmark
             null, "Jordan Parker", "do not send the report until I confirm", true)
     ];
 
+    // Shows what the installed decoder writes for each spoken phrase and where the local router sends it.
+    // The local decision for one heard sentence, in the order the app makes it, with Google open in the browser in front.
+    internal static async Task<string> RouteAsync(Commands commands, string heard)
+    {
+        string request = Commands.SpokenRequest(Commands.NaturalRequest(Commands.ContinuedRequest(heard)));
+        if (Commands.FocusTarget(request) is { } focus)
+        {
+            if (focus.NamesWindow || focus.Name is "outlook" or "microsoft edge" or "edge") return "Switch " + focus.Name;
+        }
+        if (MailPlan.Parse(request) is { } mail)
+            return mail.Views.Length == 0 ? "Mail unverified" : "Mail " + string.Join(">", mail.Views);
+        if (WebSearch.Parse(request) is { } search && WebSearch.Address(search, "www.google.com") is { } address)
+            return "Search " + address;
+        if (Regex.Match(Commands.StripCourtesy(Commands.Normalize(request)), @"^(?:open|launch|start|switch to|åpne|bytt til) ([\p{L}\p{N} ]+)$") is { Success: true } app &&
+            Commands.Website(request) == null)
+            return (request.TrimStart().StartsWith("switch", StringComparison.OrdinalIgnoreCase) ? "Switch " : "Open ") + app.Groups[1].Value;
+        var decision = await commands.DecideAsync(request, "chrome", default);
+        return $"{decision.Route} {decision.Detail}".Trim();
+    }
+
+    internal static async Task HearAsync(string mode, string[] phrases)
+    {
+        if (mode is not ("en" or "auto" or "turbo-en" or "turbo-auto"))
+            throw new ArgumentException("Choose en, auto, turbo-en or turbo-auto.");
+        var clips = Synthesize(phrases.Select(phrase => new Fixture(phrase, null)).ToArray());
+        var commands = new Commands((_, _) => Task.FromResult<string?>(null));
+        using var decoder = new WhisperVoice(mode is "turbo-en" or "turbo-auto");
+        string hint = SpeechTerms.Prompt(null, null, ["Microsoft Edge", "Outlook (new)", "Mattermost"], [], "", "") ?? "";
+        foreach (var (voice, spoken, audio) in clips)
+        {
+            var (heard, language) = await decoder.TranscribeAsync(audio, mode, hint, default);
+            string route = await NaturalSpeechChecks.RouteAsync(commands, heard);
+            Console.WriteLine($"{voice} · “{spoken.Phrase}” heard as “{heard}” ({language}) · {route}");
+        }
+    }
+
     internal static async Task RunAsync(string mode)
     {
         if (mode is not ("en" or "auto" or "turbo-en" or "turbo-auto"))
             throw new ArgumentException("Choose en, auto, turbo-en or turbo-auto for the English speech benchmark.");
-        var clips = Synthesize();
+        var clips = Synthesize(Fixtures);
         var commands = new Commands((_, _) => Task.FromResult<string?>(null));
         var chat = new WindowSnapshot(new Destination(0, 0, "Mattermost"), [], ["Mia Andersen", "Jamie Morgan", "Jordan Parker"]);
         string[] apps = ["Microsoft Edge", "Duet", "Gmail", "ChatGPT", "Outlook (new)", "Mattermost"];
@@ -96,7 +132,7 @@ internal static class SpeechBenchmark
     private static string Words(string text) => string.Join(' ',
         Regex.Matches(text.ToLowerInvariant(), @"[\p{L}\p{N}]+").Select(match => match.Value));
 
-    private static List<(string Voice, Fixture Expected, byte[] Audio)> Synthesize()
+    private static List<(string Voice, Fixture Expected, byte[] Audio)> Synthesize(Fixture[] fixtures)
     {
         using var speaker = new SpeechSynthesizer();
         var format = new SpeechAudioFormatInfo(16000, AudioBitsPerSample.Sixteen, AudioChannel.Mono);
@@ -109,8 +145,8 @@ internal static class SpeechBenchmark
                      info.Id.StartsWith("MSTTS_V", StringComparison.OrdinalIgnoreCase))) continue;
             speaker.SelectVoice(info.Name);
             speaker.Rate = info.Name == "Microsoft Hazel Desktop" ? 1 : 0;
-            Console.WriteLine($"Synthesizing {Fixtures.Length} phrases with {info.Name}.");
-            foreach (var fixture in Fixtures)
+            Console.WriteLine($"Synthesizing {fixtures.Length} phrases with {info.Name}.");
+            foreach (var fixture in fixtures)
             {
                 using var output = new MemoryStream();
                 speaker.SetOutputToAudioStream(output, format);

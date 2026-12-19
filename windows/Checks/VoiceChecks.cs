@@ -293,7 +293,7 @@ internal static class VoiceChecks
         finally { voice.Error -= OnFailure; }
     }
 
-    private static byte[]? Synthesize(string text)
+    internal static byte[]? Synthesize(string text)
     {
         using var stream = new MemoryStream();
         using var speaker = new SpeechSynthesizer();
@@ -325,7 +325,7 @@ internal static class VoiceChecks
         return output.ToArray();
     }
 
-    private sealed class MemoryInput(Action<MemoryInput>? start = null) : IWaveIn
+    internal sealed class MemoryInput(Action<MemoryInput>? start = null) : IWaveIn
     {
         public WaveFormat WaveFormat { get; set; } = new WaveFormat(16000, 16, 1);
         public event EventHandler<WaveInEventArgs>? DataAvailable;

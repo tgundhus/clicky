@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -30,9 +31,15 @@ internal sealed class LocalVoice : IDisposable
     private long generation;
     private bool disposed;
 
-    private sealed class Press(long generation, string hint)
+    // Active listening records without interruption. An empty buffer marks the pause between two commands.
+    private static readonly byte[] CommandEnd = [];
+    // Speech is recognised a moment after it starts, so this much audio from before then belongs to the command.
+    private const int LeadBytes = SampleRate * sizeof(short) * 3 / 5;
+
+    private sealed class Press(long generation, string hint, bool continuous)
     {
         public readonly long Generation = generation;
+        public readonly bool Continuous = continuous;
         public string Hint = hint;
         public readonly TaskCompletionSource<bool> Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Released = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -52,6 +59,10 @@ internal sealed class LocalVoice : IDisposable
 
     public event Action<long, string>? Partial;
     public event Action<long, string>? Error;
+    // A continuous recording reports each pause: true after a command, false after six seconds without speech.
+    public event Action<long, bool>? Paused;
+    // One command of a continuous recording, transcribed while the microphone keeps recording the next.
+    public event Action<long, string, string?>? Heard;
     // UI callbacks can still be queued when the user cancels or starts another press.
     internal bool IsCurrent(long id) { lock (gate) return !disposed && id == generation; }
     public bool Ready => !disposed && warmup?.IsCompletedSuccessfully == true;
@@ -130,7 +141,7 @@ internal sealed class LocalVoice : IDisposable
         }
     }
 
-    public Task<bool> StartAsync()
+    public Task<bool> StartAsync(bool continuous = false)
     {
         lock (gate)
         {
@@ -138,7 +149,7 @@ internal sealed class LocalVoice : IDisposable
             if (!Ready) throw new InvalidOperationException("Speech recognition is still loading.");
             if (currentPress is { Released.Task.IsCompleted: false }) return currentPress.Started.Task;
 
-            var press = new Press(++generation, Hint);
+            var press = new Press(++generation, Hint, continuous);
             recognizedLanguage = null;
             Hint = "";
             currentPress = press;
@@ -237,8 +248,19 @@ internal sealed class LocalVoice : IDisposable
             await foreach (byte[] buffer in audio.ReadAllAsync())
             {
                 if (press.Cancelled) return ("", null);
-                samples.Write(buffer);
+                if (buffer.Length != 0)
+                {
+                    samples.Write(buffer);
+                    continue;
+                }
+                // A pause ended this command. The microphone is already recording the next one.
+                var command = await whisper.TranscribeAsync(samples.GetBuffer().AsMemory(0, (int)samples.Length),
+                    captureMode, press.Hint, press.Stop.Token);
+                samples.SetLength(0);
+                if (!press.Cancelled) Heard?.Invoke(press.Generation, command.Text, command.Language);
             }
+            // Nothing was said after the last pause.
+            if (press.Continuous && samples.Length == 0) return ("", null);
             return await whisper.TranscribeAsync(samples.GetBuffer().AsMemory(0, (int)samples.Length),
                 captureMode, press.Hint, press.Stop.Token);
         }
@@ -251,6 +273,14 @@ internal sealed class LocalVoice : IDisposable
             await foreach (byte[] buffer in audio.ReadAllAsync())
             {
                 if (press.Cancelled) break;
+                if (buffer.Length == 0)
+                {
+                    string command = Append(committed, recognizer!.FinalResult(), "text");
+                    committed = previousPartial = "";
+                    samplesSincePartial = 0;
+                    Heard?.Invoke(press.Generation, command, "en");
+                    continue;
+                }
                 samplesSincePartial += buffer.Length / sizeof(short);
                 bool endpoint = recognizer!.AcceptWaveform(buffer, buffer.Length);
                 if (!endpoint && samplesSincePartial < SampleRate / 10) continue;
@@ -279,15 +309,51 @@ internal sealed class LocalVoice : IDisposable
             using var input = createInput();
             var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             int bytes = 0;
+            SpeechEndpoint? endpoint = press.Continuous ? new SpeechEndpoint() : null;
+            var lead = new Queue<byte[]>();
+            int leadBytes = 0;
             input.DataAvailable += (_, data) =>
             {
                 if (press.Cancelled) return;
-                if (Interlocked.Add(ref bytes, data.BytesRecorded) > MaximumSeconds * SampleRate * sizeof(short))
-                    writer.TryComplete(new InvalidOperationException("Please use a shorter voice request."));
-                else if (writer.TryWrite(data.BufferSpan.ToArray())) return;
-                // Refuse a potentially truncated command if the decoder falls behind.
-                else writer.TryComplete(new InvalidOperationException("Audio buffer full. Please try again."));
+                byte[] buffer = data.BufferSpan.ToArray();
+                var signal = endpoint?.Add(buffer) ?? SpeechEndpoint.Signal.None;
+                if (endpoint is { Speaking: false } && signal != SpeechEndpoint.Signal.Ended)
+                {
+                    // Nobody is speaking. Keep only the moment before the next command starts.
+                    lead.Enqueue(buffer);
+                    leadBytes += buffer.Length;
+                    while (leadBytes > LeadBytes) leadBytes -= lead.Dequeue().Length;
+                    if (signal != SpeechEndpoint.Signal.Silent) return;
+                    endpoint.WaitAgain();
+                    if (!press.Released.Task.IsCompleted) Paused?.Invoke(press.Generation, false);
+                    return;
+                }
+                Exception? problem = null;
+                while (problem == null && lead.TryDequeue(out byte[]? earlier)) problem = Keep(earlier);
+                lead.Clear();
+                leadBytes = 0;
+                problem ??= Keep(buffer);
+                if (problem == null && signal == SpeechEndpoint.Signal.Ended)
+                {
+                    if (writer.TryWrite(CommandEnd))
+                    {
+                        bytes = 0;
+                        endpoint!.WaitAgain();
+                        if (!press.Released.Task.IsCompleted) Paused?.Invoke(press.Generation, true);
+                    }
+                    else problem = new InvalidOperationException("Audio buffer full. Please try again.");
+                }
+                if (problem == null) return;
+                writer.TryComplete(problem);
                 press.Released.TrySetResult();
+
+                Exception? Keep(byte[] audio)
+                {
+                    if ((bytes += audio.Length) > MaximumSeconds * SampleRate * sizeof(short))
+                        return new InvalidOperationException("Please use a shorter voice request.");
+                    // Refuse a potentially truncated command if the decoder falls behind.
+                    return writer.TryWrite(audio) ? null : new InvalidOperationException("Audio buffer full. Please try again.");
+                }
             };
             input.RecordingStopped += (_, args) =>
             {
