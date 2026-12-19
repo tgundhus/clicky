@@ -45,11 +45,11 @@ public partial class Companion
         return match.Success ? match.Groups[1].Value.Trim() : null;
     }
 
-    private static bool TaskRequest(string text)
+    internal static bool TaskRequest(string text)
     {
         string normalized = Commands.StripCourtesy(Commands.Normalize(text));
         if (Regex.IsMatch(normalized, @"^expand on\b")) return false;
-        return Regex.IsMatch(normalized, @"^(?:select|switch|put|focus|open|bring|show|move|locate|highlight|point|find|choose|jump|take me|go to|navigate|start|activate|expand|reveal|fold|collapse|hide|position|place|pick|reach|velg|vis|åpne|finn|bytt|utvid|fokuser|gå til|sett markøren|flytt markøren|lukk|skjul)\b");
+        return Regex.IsMatch(normalized, @"^(?:select|switch|put|focus|open|bring|show|move|locate|highlight|point|find|choose|jump|take me|go to|navigate|start|activate|expand|reveal|fold|collapse|hide|position|place|pick|reach|turn o(?:n|ff)|enable|disable|toggle|change|slå (?:på|av)|endre|velg|vis|åpne|finn|bytt|utvid|fokuser|gå til|sett markøren|flytt markøren|lukk|skjul)\b");
     }
 
     private static bool IsTeamsApp(string name) => name.ToLowerInvariant() is
@@ -153,8 +153,8 @@ public partial class Companion
             return true;
         }
         pendingTarget = target;
-        Review($"“{text}”\n\n{PlannerName(connection)} gets this task and updates to {target.Name} control names, roles and states. " +
-            "Labels may contain private names. No screenshots or field values.");
+        Review($"“{text}”\n\n{PlannerName(connection)} gets this task and updates to {target.Name} control names, roles and states, " +
+            "including buttons, links and fields on a page. Labels may contain private names. No screenshots, page text or field values.");
         Choice("Plan & run", Start, true);
         Choice("Ask only", () => OfferGateway(target, text, [], chatOnly: true));
         Choice("Cancel", Cancel);
@@ -171,7 +171,7 @@ public partial class Companion
         pointed = null;
         lastWorkflow = null;
         if (surface == null) await target.RestoreAsync(handle, token);
-        var result = await NavigateScreenAsync(target, text, surface ?? new ScreenSurface(), ask ??
+        var result = await NavigateScreenAsync(target, text, surface ?? new ScreenSurface(content: true), ask ??
             ((instructions, payload, check) => ScreenTransport.AskAsync(connection, instructions, payload, check)),
             new(model.RankScreenAsync, context.Peek(target)?.Related(text) ?? []),
             screenGrant == connection && CanAutoPlan(target, text, model.Ready) ? screenRoutes : null,

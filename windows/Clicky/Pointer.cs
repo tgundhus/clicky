@@ -50,6 +50,7 @@ internal sealed class Pointer : IDisposable
     private static double Now => Stopwatch.GetElapsedTime(0).TotalMilliseconds;
     private Point position, origin, destination;
     private string targetLabel = "";
+    private string? listenAfterFeedback;
     private PixelPoint? lastCursor;
 
     public Pointer(bool follow)
@@ -111,9 +112,18 @@ internal sealed class Pointer : IDisposable
         }
     }
 
+    // Active listening carries on after each command. Let what that command did be read first.
+    public void ListenAfterFeedback(string text)
+    {
+        if (disposed) return;
+        if (mode == Mode.Feedback) listenAfterFeedback = text;
+        else Tell(text, true);
+    }
+
     public void Tell(string text, bool listening = false)
     {
         if (disposed) return;
+        listenAfterFeedback = null;
         ResumeFollowing();
         mode = listening ? Mode.Listening : Mode.Feedback;
         until = Now + 1800;
@@ -154,6 +164,7 @@ internal sealed class Pointer : IDisposable
     {
         if (disposed) return;
         ResumeFollowing();
+        listenAfterFeedback = null;
         mode = Mode.Idle;
         targetLabel = "";
         SetCaption("");
@@ -259,7 +270,12 @@ internal sealed class Pointer : IDisposable
         if (disposed) return;
         if (!GetCursorPos(out PixelPoint cursor)) { Sleep(); return; }
         double now = Now;
-        if (mode == Mode.Feedback && now >= until) { Clear(); return; }
+        if (mode == Mode.Feedback && now >= until)
+        {
+            if (listenAfterFeedback is string listening) Tell(listening, true);
+            else Clear();
+            return;
+        }
         if (mode == Mode.Pointing && now >= until)
         {
             if (!follow) { Clear(); return; }

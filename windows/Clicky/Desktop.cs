@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -86,6 +87,27 @@ internal static class Desktop
             FindVisibleControl(window, label, requestToken, documentId).Cached.BoundingRectangle, token);
     }
 
+    // The control's own name goes to the helper, which accepts nothing but an exact match.
+    public static Task<(string Name, Rect Bounds)> LocateControlAsync(IntPtr window, string label, CancellationToken token)
+    {
+        return RunAutomationAsync(window, requestToken =>
+        {
+            var control = FindVisibleControl(window, label, requestToken);
+            return (control.Cached.Name, control.Cached.BoundingRectangle);
+        }, token);
+    }
+
+    private static readonly ControlType[] Pressable =
+        [ControlType.Button, ControlType.Hyperlink, ControlType.MenuItem, ControlType.SplitButton, ControlType.ListItem, ControlType.TabItem];
+
+    // “Send (Ctrl-Enter)”, “Search…” and “Save as...” are still the Send, Search and Save as the user named.
+    internal static bool Abbreviates(string label, string name)
+    {
+        if (!name.StartsWith(label, StringComparison.OrdinalIgnoreCase)) return false;
+        string rest = name[label.Length..].TrimStart();
+        return rest.Length > 0 && (rest[0] is '(' or '…' or ':' or '-' or '–' or '.' or ',' || rest.All(c => !char.IsLetterOrDigit(c)));
+    }
+
     internal static AutomationElement FindVisibleControl(IntPtr window, string label, CancellationToken token = default, string? documentId = null)
     {
         if (string.IsNullOrWhiteSpace(label))
@@ -112,9 +134,30 @@ internal static class Desktop
         properties.Add(AutomationElement.BoundingRectangleProperty);
         properties.Add(AutomationElement.ControlTypeProperty);
         properties.Add(AutomationElement.IsPasswordProperty);
+        properties.Add(AutomationElement.NameProperty);
         AutomationElementCollection matches;
         using (properties.Activate())
+        {
             matches = root.FindAll(TreeScope.Descendants, match);
+            if (matches.Count == 0)
+            {
+                var pressable = new AndCondition(
+                    new OrCondition(Pressable.Select(kind => (System.Windows.Automation.Condition)
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, kind)).ToArray()),
+                    new PropertyCondition(AutomationElement.IsControlElementProperty, true),
+                    new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
+                foreach (AutomationElement candidate in root.FindAll(TreeScope.Descendants, pressable))
+                {
+                    token.ThrowIfCancellationRequested();
+                    Rect bounds = candidate.Cached.BoundingRectangle;
+                    if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0 || candidate.Cached.IsPassword ||
+                        !Abbreviates(label, candidate.Cached.Name)) continue;
+                    if (result != null) throw new InvalidOperationException("Several controls have that name. Choose a more specific label.");
+                    result = candidate;
+                }
+                return result ?? throw new MissingControlException();
+            }
+        }
         foreach (AutomationElement candidate in matches)
         {
             token.ThrowIfCancellationRequested();

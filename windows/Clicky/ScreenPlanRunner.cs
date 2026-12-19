@@ -16,14 +16,30 @@ internal interface IScreenSurface
     Task NavigateAsync(Destination target, ScreenNode control, CancellationToken token);
 }
 
-internal sealed class ScreenSurface : IScreenSurface
+// With content, a task the user sent to a provider also reads what can be pressed inside a page or a short list.
+internal sealed class ScreenSurface(bool content = false) : IScreenSurface
 {
     public Destination Foreground() => Destination.Capture(IntPtr.Zero, default);
     public Task<ScreenNode[]> ReadAsync(Destination target, CancellationToken token) =>
-        ScreenReader.ReadAsync(target, token);
-    public Task NavigateAsync(Destination target, ScreenNode control, CancellationToken token) =>
-        Executor.Shared.NavigateAsync(target, control.Operation!, control.Label, control.RuntimeId, control.Bounds, token);
+        ScreenReader.ReadAsync(target, token, content);
+    public async Task NavigateAsync(Destination target, ScreenNode control, CancellationToken token)
+    {
+        if (control.Operation != "press")
+        {
+            await Executor.Shared.NavigateAsync(target, control.Operation!, control.Label, control.RuntimeId, control.Bounds, token);
+            return;
+        }
+        // A press goes the same way as a spoken "click X": the helper finds the one control with this name again.
+        ulong preview;
+        try { preview = await Executor.Shared.PreviewAsync(target, control.Label, control.Bounds, token); }
+        catch (InvalidOperationException) when (!token.IsCancellationRequested) { throw new StepUnavailableException(); }
+        token.ThrowIfCancellationRequested();
+        await Executor.Shared.ClickAsync(target, preview, token);
+    }
 }
+
+// The helper could not find the control again, so nothing was pressed and another step can be chosen.
+internal sealed class StepUnavailableException() : InvalidOperationException("I couldn’t press that control.");
 
 internal sealed record ScreenResult(int Verified, string? Failure, string Summary, ScreenNode? Point = null,
     bool NeedsProvider = false);
@@ -41,7 +57,7 @@ internal sealed class ScreenPlanRunner(IScreenSurface surface,
         Return a single JSON object with exactly two keys:
         "next": the integer id of the most relevant control that advances the goal. Copy its id exactly. If none is useful use 0.
         "final": true if choosing it finishes the request, false if another step is needed.
-        Verified steps are complete. Never repeat them. Pick only the next step. A control's "do" specifies its effect. Picker opens the direct message people finder. People_focus places the cursor in the people search box. Point shows location only.
+        Verified steps are complete. Never repeat them. Pick only the next step. A control's "do" specifies its effect. Picker opens the direct message people finder. People_focus places the cursor in the people search box. Press activates a button, link or menu item. Point shows location only. A control's "in" is page for web page content and app for the app's own controls.
         Use literal JSON booleans. Return no prose, no markdown, only JSON.
         """;
     private static readonly Regex UnsafeGoal = new(
@@ -70,8 +86,13 @@ internal sealed class ScreenPlanRunner(IScreenSurface surface,
         "expand" => "Expanded " + node.Label, "collapse" => "Collapsed " + node.Label,
         "picker" => "Opened the empty Direct Messages people search",
         "point" => "Located " + node.Label,
+        "press" => "Pressed " + node.Label,
         _ => throw Invalid()
     };
+
+    // A plain button, link or menu item can be pressed as a step. A name that can have a consequence never is.
+    internal static bool Pressable(ScreenNode node) =>
+        node is { Operation: "point", State: "ready", Role: "button" or "menu" or "link" or "item" } && !Commands.AsksFirst(node.Label);
 
     private static bool Valid(ScreenNode n, Destination target) =>
         ScreenReader.SafeName(n.Label) && !string.IsNullOrEmpty(n.RuntimeId) &&
@@ -81,7 +102,8 @@ internal sealed class ScreenPlanRunner(IScreenSurface surface,
                 n is { Label: "Write a direct message", Role: "button", State: "ready" },
             "people_focus" => target.Name.Equals("Mattermost", StringComparison.OrdinalIgnoreCase) &&
                 n is { Label: "Search for people", Role: "people", State: "ready" },
-            "point" => n.Role is "button" or "field" or "tab" or "tree" or "menu" or "toolbar" or "people",
+            "point" => n.Role is "button" or "field" or "tab" or "tree" or "menu" or "toolbar" or "people" or "link" or "item",
+            "press" => n is { Role: "button" or "menu" or "link" or "item", State: "ready" } && !Commands.AsksFirst(n.Label),
             "focus" => n is { Role: "field", State: "ready" },
             "select" => n is { Role: "tab", State: "ready" },
             "expand" or "collapse" => n.Role is "button" or "menu" or "toolbar" or "tree" &&
@@ -143,7 +165,8 @@ internal sealed class ScreenPlanRunner(IScreenSurface surface,
     }
 
     private static bool MatchesOperation(string? required, string? actual) =>
-        required == null || required == actual || required == "focus" && actual == "people_focus";
+        required == null || required == actual || required == "focus" && actual == "people_focus" ||
+        actual == "press" && required != "focus";
 
     private static bool Already(string clause, ScreenNode n, string? required)
     {
@@ -170,8 +193,16 @@ internal sealed class ScreenPlanRunner(IScreenSurface surface,
             "collapse" => named && Regex.IsMatch(clause, @"\b(collapse|fold|close|hide|lukk|skjul)\b"),
             "picker" or "people_focus" => PeopleRequest(clause),
             "point" => named,
+            "press" => named && Regex.IsMatch(clause, @"\b(click|press|tap|open|start|choose|select|klikk|trykk|åpne|velg)\b"),
             _ => false
         };
+    }
+
+    // A page can show far more controls than fit in one request. Those sharing a word with the goal go first.
+    internal static int Relevance(string clause, string label)
+    {
+        var wanted = Regex.Matches(clause.ToLowerInvariant(), @"[\p{L}\p{N}]{3,}").Select(word => word.Value).ToHashSet();
+        return Regex.Matches(label.ToLowerInvariant(), @"[\p{L}\p{N}]{3,}").Count(word => wanted.Contains(word.Value));
     }
 
     private static bool PeopleRequest(string part) => Regex.IsMatch(part,
@@ -218,6 +249,8 @@ internal sealed class ScreenPlanRunner(IScreenSurface surface,
             if (clauses.Any(string.IsNullOrWhiteSpace)) throw Invalid();
             if (exactTab && (clauses.Length != 1 || !GoTo.IsMatch(clauses[0]))) throw Mismatch();
             int clause = 0;
+            // Mattermost controls carry Glide's own names for them, which the helper could not find again by name.
+            bool canonicalNames = target.Name.Equals("Mattermost", StringComparison.OrdinalIgnoreCase);
             ScreenNode[] screen;
             using (timings?.Measure(SessionTimings.Stage.Perception))
                 screen = await Read(request);
@@ -262,14 +295,15 @@ internal sealed class ScreenPlanRunner(IScreenSurface surface,
                         return Complete($"{satisfied.Label} is already {satisfied.State}.");
                     continue;
                 }
-                var nodes = unique.Select(n => locate ? n with { Operation = "point" } : n)
+                var nodes = unique.Select(n => locate ? n with { Operation = "point" } :
+                        canonicalNames || !Pressable(n) ? n : n with { Operation = "press" })
                     .Where(n => Valid(n, target) && !issued.Contains((n.Role, n.Label, n.Operation!)))
                     .Where(n => n.Operation is not ("picker" or "people_focus") || PeopleRequest(part))
                     .Where(n => !literal || MatchesOperation(required, n.Operation) || required == "focus" && n.Operation == "picker")
                     .Where(n => locate || n.Operation != "point")
                     .Where(n => n.Operation != "collapse" || Regex.IsMatch(part, @"\b(?:collapse|hide|close|fold|lukk|skjul)\b"))
                     .Where(n => n.Operation != "expand" || !Regex.IsMatch(part, @"\b(?:collapse|close|hide|fold|lukk|skjul)\b"))
-                    .Take(24).ToArray();
+                    .OrderByDescending(n => Relevance(part, n.Label)).Take(40).ToArray();
                 if (nodes.Length == 0) throw new InvalidOperationException("I couldn’t find another verifiable control.");
                 if (nodes.All(Conflicts)) throw Mismatch();
                 ScreenNode chosen;
@@ -323,13 +357,26 @@ internal sealed class ScreenPlanRunner(IScreenSurface surface,
                 RequireCurrent();
                 if (!issued.Add((chosen.Role, chosen.Label, chosen.Operation!))) throw Invalid();
                 pending = true;
-                using (timings?.Measure(SessionTimings.Stage.Dispatch))
-                    await surface.NavigateAsync(target, chosen, request);
+                bool left = false;
+                try
+                {
+                    using (timings?.Measure(SessionTimings.Stage.Dispatch))
+                        await surface.NavigateAsync(target, chosen, request);
+                }
+                catch (StepUnavailableException) when (ask != null)
+                {
+                    // Nothing was pressed. That control is not offered again, and the provider picks another.
+                    pending = false;
+                    screen = await Read(request);
+                    continue;
+                }
                 using (timings?.Measure(SessionTimings.Stage.Verification))
                 {
                     using var wait = CancellationTokenSource.CreateLinkedTokenSource(request);
                     wait.CancelAfter(verificationMilliseconds);
-                    while (true)
+                    // The helper confirms a press itself. What is left is to wait until the window has settled.
+                    if (chosen.Operation == "press") (screen, left) = await SettleAsync(screen, wait.Token);
+                    else while (true)
                     {
                         screen = await Read(wait.Token);
                         wait.Token.ThrowIfCancellationRequested();
@@ -343,6 +390,9 @@ internal sealed class ScreenPlanRunner(IScreenSurface surface,
                 // A verified intermediate step can't finish a different requested effect, even on a cached route.
                 string? effect = chosen.Operation == "picker" && screen[0].State == "focused" ? "people_focus" : chosen.Operation;
                 bool finished = MatchesOperation(required, effect) && (Reached(part, chosen) || final);
+                if (left)
+                    return new(verified.Count, finished && clause + 1 == clauses.Length ? null :
+                        "That opened another window. Ask for the rest there.", verified[^1]);
                 if (learnKey != null) learned.Add(new(learnKey, ScreenRouteMemory.Control(chosen), finished));
                 if (finished && ++clause == clauses.Length) return Complete(verified[^1]);
             }
@@ -357,6 +407,25 @@ internal sealed class ScreenPlanRunner(IScreenSurface surface,
                 return true;
             }
 
+            async Task<(ScreenNode[] Screen, bool Left)> SettleAsync(ScreenNode[] before, CancellationToken settle)
+            {
+                ScreenNode[]? last = null;
+                try
+                {
+                    while (true)
+                    {
+                        await Task.Delay(90, settle);
+                        if (surface.Foreground() != target) return (before, true);
+                        var fresh = await surface.ReadAsync(target, settle);
+                        if (last != null && fresh.SequenceEqual(last)) return (fresh, false);
+                        last = fresh;
+                    }
+                }
+                catch (OperationCanceledException) when (!request.IsCancellationRequested) { }
+                catch (InvalidOperationException) when (surface.Foreground() != target) { return (before, true); }
+                return surface.Foreground() != target ? (before, true) : (last ?? before, false);
+            }
+
             async Task<(ScreenNode, bool)> SelectAsync(ScreenNode[] nodes)
             {
                 int first = lastId + 1;
@@ -365,10 +434,11 @@ internal sealed class ScreenPlanRunner(IScreenSurface surface,
                 {
                     payload = JsonSerializer.Serialize(new
                     {
-                        goal, app = target.Name, verified = verified.TakeLast(4),
+                        goal, app = target.Name, kind = AppKinds.Of(target.Name), verified = verified.TakeLast(4),
                         controls = nodes.Select((n, i) => new
                         {
-                            id = first + i, label = n.Label, role = n.Role, state = n.State, @do = n.Operation
+                            id = first + i, label = n.Label, role = n.Role, state = n.State, @do = n.Operation,
+                            @in = n.Page ? "page" : "app"
                         })
                     });
                     if (payload.Length <= 4096) break;

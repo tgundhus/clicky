@@ -38,7 +38,8 @@ internal static class ScreenPlanChecks
         public Task NavigateAsync(Destination target, ScreenNode control, CancellationToken token)
         {
             Sent.Add(control);
-            if (token.IsCancellationRequested || target != Active || !Visible.Contains(control))
+            if (token.IsCancellationRequested || target != Active ||
+                !Visible.Contains(control.Operation == "press" ? control with { Operation = "point" } : control))
                 throw new Exception("The runner dispatched an expired action.");
             OnNavigate?.Invoke(control);
             return Task.CompletedTask;
@@ -309,7 +310,73 @@ internal static class ScreenPlanChecks
         await CheckCompletionAsync(tab, expanded);
         await CheckStepTimingsAsync();
         await CheckInterruptionAsync();
+        await CheckPressStepsAsync();
         Console.WriteLine("Verified local ranking, provider replanning, stale evidence rejection, cancellation and Mattermost picker proof.");
+    }
+
+    // A provider reaches a goal nobody named a control for by pressing one plain button after another.
+    private static async Task CheckPressStepsAsync()
+    {
+        var options = new ScreenNode("Options", "button", "42.374930", Bounds, "ready", "point");
+        var theme = new ScreenNode("Dark theme", "button", "42.374931", Bounds, "ready", "point");
+        var delete = new ScreenNode("Delete", "button", "42.374932", Bounds, "ready", "point");
+        var link = new ScreenNode("Appearance", "link", "42.374933", Bounds, "ready", "point");
+        ScreenNode Press(ScreenNode node) => node with { Operation = "press" };
+
+        var surface = new Surface(Studio, options, delete);
+        surface.OnNavigate = node => surface.Visible = node.Label == "Options" ? [options, delete, link] : [options, delete, link, theme];
+        var result = await surface.Run(controls =>
+        {
+            if (controls.EnumerateArray().Any(control => control.GetProperty("label").GetString() == "Delete"))
+                throw new Exception("A consequential name was offered as a step.");
+            return surface.Turns switch
+            {
+                1 => Choose(Id(controls, Press(options)), false),
+                2 => Choose(Id(controls, Press(link)), false),
+                _ => Choose(Id(controls, Press(theme)))
+            };
+        }, request: "Turn on the dark theme");
+        surface.Check(result, true, 3, Press(options), Press(link), Press(theme));
+        if (result.Summary != "Pressed Dark theme" || surface.Turns != 3)
+            throw new Exception("Three presses were not planned one screen at a time.");
+
+        // The same button is never pressed twice, and a provider that insists gets nothing more to choose.
+        surface = new(Studio, options);
+        result = await surface.Run(controls => Choose(Id(controls, Press(options)), false), request: "Turn on the dark theme");
+        surface.Check(result, false, 1, Press(options));
+
+        // A press that opens another window ends the task there: done when it was the last step, stopped otherwise.
+        foreach (bool final in new[] { true, false })
+        {
+            surface = new(Studio, options);
+            surface.OnNavigate = _ => surface.Active = Chat;
+            result = await surface.Run(controls => Choose(Id(controls, Press(options)), final), request: "Turn on the dark theme");
+            surface.Check(result, final, 1, Press(options));
+        }
+
+        // A control the helper cannot find again was not pressed. It is dropped and the provider picks another.
+        var night = theme with { Label = "Night colours" };
+        surface = new(Studio, options, night);
+        surface.OnNavigate = node => { if (node.Label == "Options") throw new StepUnavailableException(); };
+        result = await surface.Run(controls => surface.Turns == 1 ? Choose(Id(controls, Press(options)), false) :
+            controls.GetArrayLength() == 1 ? Choose(Id(controls, Press(night))) : throw new Exception("An unavailable control was offered again."),
+            request: "Turn on the dark theme");
+        surface.Check(result, true, 1, Press(options), Press(night));
+        if (ScreenPlanRunner.Relevance("turn on dark mode", "Dark mode") != 2 || ScreenPlanRunner.Relevance("turn on dark mode", "Sign up") != 0)
+            throw new Exception("Controls that share words with the goal are not offered first.");
+
+        // Asking where a button is still only points, and a consequential name is never a step.
+        surface = new(Studio, options);
+        result = await surface.Run(controls => Choose(Id(controls, options)), request: "Where is Options");
+        if (result.Point != options || surface.Sent.Count != 0) throw new Exception("A question about a button pressed it.");
+        if (ScreenPlanRunner.Pressable(delete) || !ScreenPlanRunner.Pressable(theme) ||
+            ScreenPlanRunner.Pressable(theme with { Role = "field" }) || ScreenPlanRunner.Pressable(Group))
+            throw new Exception("The wrong controls can be pressed as a step.");
+        foreach (string request in new[] { "Turn on dark mode", "Enable the spell checker", "Slå på mørk modus", "Change the theme" })
+            if (!Companion.TaskRequest(request) || !ScreenPlanRunner.IsSafeGoal(request))
+                throw new Exception($"Not treated as a task in the window in front: {request}");
+        foreach (string request in new[] { "Turn on the setting and delete my files", "Change my password" })
+            if (ScreenPlanRunner.IsSafeGoal(request)) throw new Exception($"An unsafe goal can be planned: {request}");
     }
 
     private static async Task CheckInterruptionAsync()

@@ -15,7 +15,8 @@ using Condition = System.Windows.Automation.Condition;
 namespace Clicky;
 
 // Runtime IDs and rectangles are local execution evidence, never part of a provider prompt.
-internal sealed record ScreenNode(string Label, string Role, string RuntimeId, Rect Bounds, string State, string? Operation);
+internal sealed record ScreenNode(string Label, string Role, string RuntimeId, Rect Bounds, string State, string? Operation,
+    bool Page = false);
 
 internal static class ScreenReader
 {
@@ -27,7 +28,7 @@ internal static class ScreenReader
         @"\b(?:account|address|password|passcode|token|secret|credential|api key|credit card|e-?mail|konto|passord)\b|\d{5}|[a-z0-9]{24}",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    internal static Task<ScreenNode[]> ReadAsync(Destination target, CancellationToken token) =>
+    internal static Task<ScreenNode[]> ReadAsync(Destination target, CancellationToken token, bool content = false) =>
         Desktop.ReadAsync(target.Window, current =>
         {
             RequireTarget(target, current);
@@ -38,7 +39,7 @@ internal static class ScreenReader
                 RequireImage(target.ProcessId);
                 nodes = InspectMattermost(root, RequireImage, current);
             }
-            else nodes = Inspect(target, root, current);
+            else nodes = Inspect(target, root, current, content);
             RequireTarget(target, current);
             return nodes;
         }, token);
@@ -82,8 +83,13 @@ internal static class ScreenReader
 
     // Only read control names at the edge of the chrome tree. Never descend through
     // documents, chat histories, lists or editors. Never request a control's Value.
-    internal static ScreenNode[] Inspect(Destination target, AutomationElement root, CancellationToken token)
+    // With content, for a task the user sent to a provider after a review, the visible buttons, links and
+    // fields of a page and the items of a short list are read as well. Page text never is.
+    internal static ScreenNode[] Inspect(Destination target, AutomationElement root, CancellationToken token,
+        bool content = false)
     {
+        bool privateLists = target.Name.ToLowerInvariant() is "explorer" or "outlook" or "olk" or "hxoutlook" or "thunderbird";
+        var pages = new List<AutomationElement>();
         bool privateTabs = BrowserEvidence.IsBrowser(target) || target.Name.ToLowerInvariant() is
             "notepad" or "explorer" or "winword" or "excel" or "powerpnt" or "code" or "devenv" or "acrord32";
         var candidates = new List<ScreenNode>();
@@ -91,21 +97,38 @@ internal static class ScreenReader
         var ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var containers = new Queue<AutomationElement>();
         containers.Enqueue(root);
-        var visible = new AndCondition(Visible, new PropertyCondition(AutomationElement.ProcessIdProperty, target.ProcessId));
+        // Windows shows a packaged app such as Settings inside a frame window, so its controls belong to another process.
+        var windowClass = new StringBuilder(64);
+        bool framed = GetClassNameW(target.Window, windowClass, windowClass.Capacity) > 0 &&
+            windowClass.ToString() == "ApplicationFrameWindow";
+        Condition visible = framed ? Visible :
+            new AndCondition(Visible, new PropertyCondition(AutomationElement.ProcessIdProperty, target.ProcessId));
         var cache = Properties();
         cache.Add(AutomationElement.IsKeyboardFocusableProperty);
         cache.Add(SelectionItemPattern.IsSelectedProperty);
         cache.Add(ExpandCollapsePattern.ExpandCollapseStateProperty);
+        cache.Add(AutomationElement.NameProperty);
         int remaining = 384;
         using var scope = cache.Activate();
         while (containers.TryDequeue(out var parent))
         {
             token.ThrowIfCancellationRequested();
+            bool list = parent != root && parent.Cached.ControlType == ControlType.List;
+            int items = 0;
             foreach (AutomationElement item in parent.FindAll(TreeScope.Children, visible))
             {
                 token.ThrowIfCancellationRequested();
+                // A long list is somebody's content, not navigation. Its first items are enough to tell.
+                if (list && ++items > 40) break;
                 if (--remaining < 0) throw new InvalidOperationException("Too many controls to verify in this window.");
                 var type = item.Cached.ControlType;
+                if (content && type == ControlType.Document) pages.Add(item);
+                if (content && !privateLists && type == ControlType.List) containers.Enqueue(item);
+                if (list && type == ControlType.ListItem)
+                {
+                    Keep(item, item.Cached.Name, type);
+                    continue;
+                }
                 bool tree = type == ControlType.TreeItem;
                 bool toolbar = type == ControlType.ToolBar;
                 if (type == ControlType.Pane || type == ControlType.Group || type == ControlType.Custom ||
@@ -113,20 +136,39 @@ internal static class ScreenReader
                     !privateTabs && (type == ControlType.Tab || type == ControlType.Tree || tree ||
                         type == ControlType.TabItem && item.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true) is true))
                     containers.Enqueue(item);
-                if (type != ControlType.Button && type != ControlType.Edit && type != ControlType.MenuItem && !toolbar &&
+                if (type != ControlType.Button && type != ControlType.Edit && type != ControlType.MenuItem &&
+                    type != ControlType.Hyperlink && !toolbar &&
                     (privateTabs || type != ControlType.TabItem && !tree)) continue;
 
-                string label = item.Current.Name;
-                if (!SafeName(label)) continue;
-                if (!labels.Add(label)) ambiguous.Add(label);
-                var node = Classify(item, label, type);
-                if (node != null) candidates.Add(node);
+                Keep(item, item.Current.Name, type);
             }
+        }
+        // One query for each page: only what is visible in it now, and only controls that can be pressed or typed in.
+        int pageControls = 400;
+        foreach (var page in pages)
+            foreach (AutomationElement item in page.FindAll(TreeScope.Descendants, new AndCondition(visible, PageControls)))
+            {
+                token.ThrowIfCancellationRequested();
+                if (--pageControls < 0) break;
+                Keep(item, item.Cached.Name, item.Cached.ControlType, true);
+            }
+
+        void Keep(AutomationElement item, string label, ControlType type, bool page = false)
+        {
+            if (!SafeName(label)) return;
+            if (!labels.Add(label)) ambiguous.Add(label);
+            var node = Classify(item, label, type);
+            if (node != null) candidates.Add(node with { Page = page });
         }
         if (candidates.Select(n => n.RuntimeId).Distinct().Count() != candidates.Count)
             throw new InvalidOperationException("I couldn’t distinguish these controls.");
         return candidates.Where(n => !ambiguous.Contains(n.Label)).ToArray();
     }
+
+    private static readonly Condition PageControls = new OrCondition(
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink),
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
 
     internal static bool SafeName(string label) =>
         WindowContext.SafeLabel(label) && label.Trim() == label && label.Any(char.IsLetter) &&
@@ -147,12 +189,15 @@ internal static class ScreenReader
         }
 
         string role = type == ControlType.Button ? "button" : type == ControlType.TreeItem ? "tree" :
-            type == ControlType.ToolBar ? "toolbar" : "menu";
+            type == ControlType.ToolBar ? "toolbar" : type == ControlType.Hyperlink ? "link" :
+            type == ControlType.ListItem ? "item" : "menu";
         return item.GetCachedPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true) switch
         {
             ExpandCollapseState.Collapsed => Node(item, label, role, "collapsed", "expand"),
             ExpandCollapseState.Expanded => Node(item, label, role, "expanded", "collapse"),
-            _ when type == ControlType.Button => Node(item, label, role, "ready", "point"),
+            _ when type == ControlType.Button || type == ControlType.MenuItem || type == ControlType.Hyperlink ||
+                type == ControlType.ListItem =>
+                Node(item, label, role, "ready", "point"),
             _ => null
         };
     }
@@ -223,6 +268,8 @@ internal static class ScreenReader
 
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetClassNameW(IntPtr window, StringBuilder name, int size);
     [DllImport("kernel32.dll")] private static extern SafeProcessHandle OpenProcess(int access, bool inherit, int pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, int flags, StringBuilder image, ref int size);

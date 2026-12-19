@@ -20,6 +20,7 @@ internal sealed class LocalScreenChoice(
         "select" => $"Switch to the {n.Label} tab",
         "expand" => $"Expand {n.Label}",
         "collapse" => $"Collapse {n.Label}",
+        "press" => $"Press {n.Label}",
         _ => $"Point to {n.Label}"
     };
 
