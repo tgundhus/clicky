@@ -27,13 +27,14 @@ internal sealed class WorkflowSurface(SessionTimings? timings = null, Action<Rec
     {
         if (!app.Matches(current)) throw new InvalidOperationException("Outlook is no longer active.");
         using var timing = checkOnly ? null : timings?.Measure(SessionTimings.Stage.View);
-        await Executor.Shared.OutlookViewAsync(current, view, token, checkOnly: checkOnly);
+        // Outlook's week shows tomorrow beside today. Rust verifies today. The agenda readback then counts tomorrow's column.
+        await Executor.Shared.OutlookViewAsync(current, view == "tomorrow" ? "today" : view, token, checkOnly: checkOnly);
     }
 
-    public async Task<TodayAgenda.Snapshot?> ReadTodayAsync(Destination current, CancellationToken token)
+    public async Task<TodayAgenda.Snapshot?> ReadTodayAsync(Destination current, int days, CancellationToken token)
     {
         using var timing = timings?.Measure(SessionTimings.Stage.Agenda);
-        return await TodayAgenda.ReadAsync(current, token);
+        return await TodayAgenda.ReadAsync(current, token, days);
     }
 
     public IScreenSurface Screen { get; } = new ScreenSurface();

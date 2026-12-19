@@ -44,6 +44,13 @@ internal static class AppCatalogChecks
             || Companion.ResolveApp(apps, "Grok Bot", []).Exact)
             throw new Exception("Approved aliases take priority over partial matches. Conflicts and fuzzy matches require review.");
 
+        var chromium = new AppCatalog([
+            DesktopApp("Brave", "brave.exe", "--source-shortcut-location=start-menu"),
+            DesktopApp("Unknown", "unknown.exe", "--source-shortcut-location=start-menu"),
+            DesktopApp("Brave Other", "brave.exe", "--new-window")]);
+        if (chromium.Count != 1 || chromium.Exact("Brave") == null || chromium.Exact("Unknown") != null || chromium.Exact("Brave Other") != null)
+            throw new Exception("Only Chromium start shortcuts with the fixed launch flag may be indexed.");
+
         foreach (string name in new[] { "Duet", "Grok Bot", "Duplicate", "Danger", "Terminal", "cmd /c exit", @"C:\file.exe" })
         {
             try { await apps.LaunchAsync(name); }

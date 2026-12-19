@@ -33,6 +33,8 @@ internal sealed class IntentModel : IDisposable
     private readonly Queue<string> insertionOrder = new();
     private readonly Dictionary<string, (int Index, double Confidence)?> screenRanks = new(StringComparer.Ordinal);
     private readonly Queue<string> screenOrder = new();
+    private readonly Dictionary<string, (string Id, double Confidence)?> roleRanks = new(StringComparer.Ordinal);
+    private readonly Queue<string> roleOrder = new();
     private long screenSession;
     private volatile VeyaEngine? engine;
     private volatile bool disposed;
@@ -217,6 +219,72 @@ internal sealed class IntentModel : IDisposable
         }
     }
 
+    // Rank app kinds only. The caller still resolves the role against installed apps before any launch.
+    internal async Task<(string Id, double Confidence)?> RankRolesAsync(
+        string request, (string Id, string Description)[] roles, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!Ready || roles.Length is < 1 or > 18 || !Valid(request, 120)) return null;
+        string key = Fingerprint(request + "\0" + string.Join('\0', roles.Select(role => role.Id)));
+        lock (cacheGate)
+        {
+            if (roleRanks.TryGetValue(key, out var hit)) return hit;
+        }
+
+        return await PredictRolesAsync(request, roles, key, token).WaitAsync(token).ConfigureAwait(false);
+
+        static bool Valid(string value, int limit) => !string.IsNullOrWhiteSpace(value) &&
+            value.Length <= limit && !value.Any(char.IsControl);
+    }
+
+    private async Task<(string Id, double Confidence)?> PredictRolesAsync(
+        string text, (string Id, string Description)[] roles, string key, CancellationToken token)
+    {
+        await inferenceGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (disposed || engine is not { } loaded) return null;
+            lock (cacheGate)
+            {
+                if (roleRanks.TryGetValue(key, out var hit)) return hit;
+            }
+
+            // Veya is calibrated for at most nine options per question, so split the roles across questions.
+            var groups = roles.Chunk(9).ToArray();
+            var questions = new QuestionSet();
+            for (int group = 0; group < groups.Length; group++)
+            {
+                (string Label, object? Description)[] choices =
+                    [.. groups[group].Select(role => (role.Id, (object?)role.Description)), ("other", "none of these")];
+                questions[$"roles{group}"] = Question.Choice("Which kind of app is this request about?", choices);
+            }
+            var result = await Task.Run(() => loaded.Predict(text, questions), token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+
+            // An inferred kind is only ever offered for confirmation, never launched directly, so 0.75 is enough.
+            // Two confident groups mean the model is guessing between kinds. Only a single clear answer counts.
+            var confident = new List<(string Id, double Confidence)>();
+            for (int group = 0; group < groups.Length; group++)
+            {
+                var answer = result[$"roles{group}"].AsChoice();
+                if (answer.Choice != "other" && answer.AnswerConfidence is >= 0.75 and <= 1)
+                    confident.Add((answer.Choice, answer.AnswerConfidence));
+            }
+            (string Id, double Confidence)? rank = confident is [var only] ? only : null;
+            lock (cacheGate)
+            {
+                if (roleRanks.Count >= 64) roleRanks.Remove(roleOrder.Dequeue());
+                roleOrder.Enqueue(key);
+                roleRanks[key] = rank;
+            }
+            return rank;
+        }
+        finally
+        {
+            inferenceGate.Release();
+        }
+    }
+
     internal int CachedScreenRanks
     {
         get { lock (cacheGate) return screenRanks.Count; }
@@ -242,6 +310,8 @@ internal sealed class IntentModel : IDisposable
             {
                 suggestions.Clear();
                 insertionOrder.Clear();
+                roleRanks.Clear();
+                roleOrder.Clear();
             }
             ClearScreenRanks();
             engine?.Dispose();

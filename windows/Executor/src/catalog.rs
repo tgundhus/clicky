@@ -25,6 +25,8 @@ pub(crate) struct Entry {
 }
 
 // Mirror AppCatalog.cs here. The UI's filtered index is only a search aid.
+const CHROMIUM_SHORTCUTS: [&str; 4] = ["msedge.exe", "chrome.exe", "brave.exe", "vivaldi.exe"];
+
 pub(crate) fn restricted(name: &str) -> bool {
     static RESTRICTED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -82,10 +84,11 @@ impl Entry {
                 .and_then(|stem| stem.to_str())
                 .is_some_and(|stem| !restricted(stem))
             && (self.arguments.is_empty()
-                || (target
-                    .file_name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("msedge.exe"))
-                    && self.arguments == "--source-shortcut-location=start-menu"))
+                || (target.file_name().is_some_and(|name| {
+                    CHROMIUM_SHORTCUTS
+                        .iter()
+                        .any(|known| name.eq_ignore_ascii_case(known))
+                }) && self.arguments == "--source-shortcut-location=start-menu"))
     }
 
     fn read(item: &IShellItem) -> Result<Self, Failure> {
@@ -255,6 +258,11 @@ mod tests {
         assert!(!entry.allowed());
         entry.target = r"C:\Apps\msedge.exe".into();
         assert!(entry.allowed());
+        entry.target = r"C:\Apps\brave.exe".into();
+        assert!(entry.allowed());
+        entry.target = r"C:\Apps\notepad.exe".into();
+        assert!(!entry.allowed());
+        entry.target = r"C:\Apps\msedge.exe".into();
         entry.arguments.push_str(" https://example.com");
         assert!(!entry.allowed());
         assert!(matches!(resolve(&sample(), 0), Err(Failure::Expired)));
