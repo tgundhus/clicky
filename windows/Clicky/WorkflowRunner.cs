@@ -13,7 +13,7 @@ internal interface IWorkflowSurface
     Task<Destination> OpenAsync(WorkflowApp app, Destination current, CancellationToken token);
     Task OutlookViewAsync(Destination current, WorkflowApp app, string view, bool checkOnly, CancellationToken token) =>
         throw new NotSupportedException();
-    Task<TodayAgenda.Snapshot?> ReadTodayAsync(Destination current, CancellationToken token) =>
+    Task<TodayAgenda.Snapshot?> ReadTodayAsync(Destination current, int days, CancellationToken token) =>
         throw new NotSupportedException();
     IScreenSurface Screen => throw new NotSupportedException();
     Action<Rect>? Preview => null;
@@ -100,19 +100,20 @@ internal sealed class WorkflowRunner(IWorkflowSurface surface, int verificationM
                         page = null;
                         break;
                     case StepKind.OutlookView:
-                        if (step.App == null || step.Value is not ("mail" or "calendar" or "today"))
+                        if (step.App == null || step.Value is not ("mail" or "calendar" or "today" or "tomorrow"))
                             throw new InvalidOperationException("The Outlook view couldn’t be verified.");
                         using (Dispatch()) await surface.OutlookViewAsync(current, step.App, step.Value, false, request);
                         RequireCurrent();
-                        if (step.Value == "today")
+                        if (step.Value is "today" or "tomorrow")
                         {
+                            bool tomorrow = step.Value == "tomorrow";
                             TodayAgenda.Snapshot? agenda;
                             using (timings?.Measure(SessionTimings.Stage.Perception))
-                                agenda = await surface.ReadTodayAsync(current, request);
+                                agenda = await surface.ReadTodayAsync(current, tomorrow ? 1 : 0, request);
                             RequireCurrent();
                             using (Proof())
                                 await surface.OutlookViewAsync(current, step.App, step.Value, true, request);
-                            summary = Companion.Summary(agenda, norwegian);
+                            summary = Companion.Summary(agenda, norwegian, tomorrow);
                         }
                         break;
                     case StepKind.SelectTab:

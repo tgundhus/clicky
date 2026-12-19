@@ -18,7 +18,7 @@ internal static class TodayAgenda
     internal readonly record struct Day(int Index, int Count);
     internal readonly record struct Column(Rect Bounds, Rect[] Blocks);
 
-    internal static async Task<Snapshot?> ReadAsync(Destination target, CancellationToken token)
+    internal static async Task<Snapshot?> ReadAsync(Destination target, CancellationToken token, int days = 0)
     {
         token.ThrowIfCancellationRequested();
         if (!string.Equals(target.Name, "olk", StringComparison.OrdinalIgnoreCase) ||
@@ -33,7 +33,7 @@ internal static class TodayAgenda
                 if (process == null || Desktop.Foreground() != target.Window) return null;
                 var host = AutomationElement.FromHandle(target.Window);
                 if (host.Current.ProcessId != target.ProcessId || host.Current.ClassName != "Outlook Host") return null;
-                var summary = Read(host, ct);
+                var summary = Read(host, days, ct);
                 ct.ThrowIfCancellationRequested();
                 return Desktop.Foreground() == target.Window && OutlookScan.OwnsWindow(target) ? summary : null;
             }, deadline.Token).ConfigureAwait(false);
@@ -44,8 +44,11 @@ internal static class TodayAgenda
 
     // Limit counts to a contiguous range the toolbar identifies without inferring
     // the user's first day of week. Other locales, layouts or month boundaries abstain.
-    internal static Day? Locate(DateTime today, string picker, string range)
+    // days selects a later day in the visible range, such as tomorrow. The selected date stays today.
+    internal static Day? Locate(DateTime today, string picker, string range, int days = 0)
     {
+        var wanted = today.AddDays(days);
+        if (days < 0 || wanted.Month != today.Month) return null;
         string date = today.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture);
         if (!picker.EndsWith($", Selected date {date}, Today's date {date}", StringComparison.Ordinal)) return null;
         string month = today.ToString("yyyy, MMMM ", CultureInfo.InvariantCulture);
@@ -55,8 +58,8 @@ internal static class TodayAgenda
         int first = int.Parse(bounds.Groups[1].Value, CultureInfo.InvariantCulture);
         int last = bounds.Groups[2].Success ? int.Parse(bounds.Groups[2].Value, CultureInfo.InvariantCulture) : first;
         if (first < 1 || last > DateTime.DaysInMonth(today.Year, today.Month) ||
-            first > today.Day || last < today.Day || last - first > 6) return null;
-        return new(today.Day - first, last - first + 1);
+            first > today.Day || last < wanted.Day || last - first > 6) return null;
+        return new(wanted.Day - first, last - first + 1);
     }
 
     internal static Snapshot? Count(Rect viewport, IEnumerable<Column> columns)
@@ -104,7 +107,7 @@ internal static class TodayAgenda
         return root.FindAll(TreeScope.Descendants, filter).Cast<AutomationElement>().ToArray();
     }
 
-    private static Snapshot? Read(AutomationElement host, CancellationToken token)
+    private static Snapshot? Read(AutomationElement host, int days, CancellationToken token)
     {
         var button = Find(host, ControlType.Button, new PropertyCondition(AutomationElement.AutomationIdProperty,
             "8cbeb86f-83e1-43b5-aaba-cd3514322f0b")).SingleOrDefault();
@@ -127,7 +130,7 @@ internal static class TodayAgenda
         if (nav.Count != 4 || !nav[0].Current.Name.StartsWith("Go to today ", StringComparison.Ordinal)) return null;
         var date = DateTime.Today;
         string picker = grid.Current.Name, range = nav[3].Current.Name;
-        if (Locate(date, picker, range) is not { } day) return null;
+        if (Locate(date, picker, range, days) is not { } day) return null;
 
         var module = Raw.GetParent(toolbar);
         if (module == null || module.Current.ProcessId != pid) return null;

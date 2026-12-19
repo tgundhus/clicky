@@ -36,8 +36,8 @@ internal sealed record WorkflowStep(StepKind Kind, string Value, WorkflowApp? Ap
     };
 }
 
-// Compile the entire request before touching another window. Only the user's words can
-// introduce steps. UI labels, captured data, model output and draft bodies are never parsed as commands.
+// Compile the entire request before touching another window. UI labels, captured data and draft bodies are never
+// parsed as commands. A provider's proposal is compiled here like typed text, then restricted by ModelPlan and reviewed.
 internal sealed record WorkflowPlan(WorkflowStep[] Steps, WorkflowStep[]? Alternative = null)
 {
     internal const int MaxLength = 4096;
@@ -73,7 +73,7 @@ internal sealed record WorkflowPlan(WorkflowStep[] Steps, WorkflowStep[]? Altern
     private static readonly Regex SelectTab = new(@"^(?:go to|gå til|take me to) (?:the )?(.+)$", Ignore);
     private static readonly Regex MailApp = new(@"^(?:open|launch|start|switch to|åpne|bytt til) (?:microsoft )?(outlook|gmail)$", Ignore);
     private static readonly Regex Point = new(
-        @"^(?<verb>point to|show me|where is|find|locate|highlight|wait for|check for|wait until you see|click|press|pek på|vis meg|finn|vent på|klikk på|trykk på) (?:the )?(.+?)(?: button)?$", Ignore);
+        @"^(?<verb>point to|show me|where is|find|locate|highlight|wait for|check for|wait until you see|click on|click|press|tap|pek på|vis meg|finn|vent på|klikk på|trykk på) (?:the )?(.+?)(?: button| link)?$", Ignore);
     internal static readonly Regex Guard = new(
         @"\b(?:no|not|don['’]?t|never|stop|cancel|except|unless|instead|without|or|if|but|ignore|skip|delete|submit|password|passcode|api key|credit card|clipboard|token|secret|pay|buy|nor|ikke|aldri|stopp|avbryt|uten|unntatt|eller|hvis|men|slett|betal|passord)\b", Ignore);
     private static readonly Regex IsAction = new(
@@ -100,18 +100,20 @@ internal sealed record WorkflowPlan(WorkflowStep[] Steps, WorkflowStep[]? Altern
     internal static WorkflowPlan Outlook(MailPlan plan, WorkflowApp desktop)
     {
         if (plan.Uncertain != null || plan.Provider is not ("" or "Outlook") || plan.Views.Length == 0 ||
-            plan.Views.Any(view => view is not ("mail" or "calendar" or "today")))
+            plan.Views.Any(view => view is not ("mail" or "calendar" or "today" or "tomorrow")))
             throw new InvalidOperationException("The full Outlook request couldn’t be verified.");
         return new([new(StepKind.Open, "", desktop),
             .. plan.Views.Select(view => new WorkflowStep(StepKind.OutlookView, view, desktop))]);
     }
 
-    internal static WorkflowPlan? Parse(string text, Destination target, AppCatalog apps, Preferences settings, NameMapping[] names)
+    internal static WorkflowPlan? Parse(string text, Destination target, AppCatalog apps, Preferences settings, NameMapping[] names,
+        bool whole = false)
     {
         if (text.Length > MaxLength) throw Invalid();
-        if (!text.Contains(' ') && !text.Contains(';')) return null;
+        if (!whole && !text.Contains(' ') && !text.Contains(';')) return null;
         string raw = Regex.Replace(text.Trim(), @"^(?:(?:please|vennligst),? )?(?:(?:can|could|would) you |(?:kan|kunne|vil) du )?(?:(?:please|vennligst),? )?", "", Ignore);
         var condition = Conditional.Match(raw);
+        if (whole && condition.Success) throw Invalid();
         WorkflowStep[]? alternative = null;
         if (condition.Success)
         {
@@ -129,21 +131,28 @@ internal sealed record WorkflowPlan(WorkflowStep[] Steps, WorkflowStep[]? Altern
         }
         string command = Commands.StripCourtesy(Commands.Normalize(raw));
         if (condition.Success && !IsAction.IsMatch(command)) throw Invalid();
-        if (!IsAction.IsMatch(command) && !ScreenPoint.IsMatch(command)) return null;
+        if (!IsAction.IsMatch(command) && !ScreenPoint.IsMatch(command))
+        {
+            if (whole) throw Invalid();
+            return null;
+        }
         // Preserve complete requests to the dedicated draft parser, including dictated connectors.
         if (!condition.Success && DraftHead.IsMatch(raw) && MattermostRequest.Parse(raw, IsChat(target)) is { Recipient.Length: > 0 })
+        {
+            if (whole) throw Invalid();
             return null;
+        }
 
         Match scope = Scoped.Match(raw);
         bool noteGoal = NoteGoal.IsMatch(raw);
         bool directNote = DirectNote.IsMatch(raw);
         bool switching = Regex.IsMatch(command, @"^(?:switch to|bytt til) ", Ignore);
-        if (!condition.Success && !Separator.IsMatch(raw) && Commands.Website(raw) is { Route: Route.Website }) return null;
-        if (switching && !condition.Success && !Adaptive(command) && !Separator.IsMatch(raw) &&
+        if (!whole && !condition.Success && !Separator.IsMatch(raw) && Commands.Website(raw) is { Route: Route.Website }) return null;
+        if (!whole && switching && !condition.Success && !Adaptive(command) && !Separator.IsMatch(raw) &&
             (!settings.Context || Commands.BrowserShortcut(command) != null || MailRecognition.Parse(command) != null))
             return null;
         bool single = Adaptive(command) || AppSearch.Candidate(command) || switching;
-        if (!scope.Success && !noteGoal && !directNote && !condition.Success && !single && !Separator.IsMatch(raw) && !InApp.IsMatch(raw)) return null;
+        if (!whole && !scope.Success && !noteGoal && !directNote && !condition.Success && !single && !Separator.IsMatch(raw) && !InApp.IsMatch(raw)) return null;
         if (raw.Any(char.IsControl)) throw Invalid();
         var clauses = scope.Success ? new List<string> { "switch to " + scope.Groups[1].Value } : [];
         string rest = scope.Success ? scope.Groups[2].Value : raw;
@@ -165,7 +174,7 @@ internal sealed record WorkflowPlan(WorkflowStep[] Steps, WorkflowStep[]? Altern
                 split.Value.Trim().ToLowerInvariant() is "and" or "og" && !DraftHead.IsMatch(rest))
                 rest = "open " + rest;
         }
-        if (clauses.Count < 2 && !noteGoal && !directNote && !condition.Success && !single && !InApp.IsMatch(raw)) return null;
+        if (!whole && clauses.Count < 2 && !noteGoal && !directNote && !condition.Success && !single && !InApp.IsMatch(raw)) return null;
         var steps = new List<WorkflowStep>();
         if (condition.Success)
         {
@@ -183,6 +192,8 @@ internal sealed record WorkflowPlan(WorkflowStep[] Steps, WorkflowStep[]? Altern
                 (apps.NamesInStart.Contains(name, StringComparer.OrdinalIgnoreCase) ||
                  name.ToLowerInvariant() is "calculator" or "notepad" or "file explorer" or "mattermost" or "edge" or "chrome" or "firefox"))
                 throw Invalid();
+            if (aliases.Length == 0 && apps.Exact(name) == null && AppRoles.Named(name) is { } role)
+                name = role.Builtin ?? AppRoles.Direct(role, apps, names) ?? name;
             return WorkflowApp.Resolve(aliases.FirstOrDefault() ?? name, apps, settings, preferExisting: reuse);
         }
         void Launch(string name, bool reuse = false)
@@ -342,13 +353,14 @@ internal sealed record WorkflowPlan(WorkflowStep[] Steps, WorkflowStep[]? Altern
                 {
                     "kalkulatoren" or "kalkulator" => "Calculator", "notisblokk" => "Notepad",
                     "filutforsker" or "filutforskeren" => "File Explorer", "matter most" => "Mattermost", _ => name
-                }, phrase.StartsWith("switch to ") || phrase.StartsWith("bytt til "));
+                // Opening an app that is already running brings its window forward instead of starting a second one.
+                }, true);
             }
             else if (Point.Match(phrase) is { Success: true } point)
             {
                 string verb = point.Groups["verb"].Value;
                 string label = point.Groups[1].Value.Trim();
-                bool click = verb is "click" or "press" or "klikk på" or "trykk på";
+                bool click = verb is "click" or "click on" or "press" or "tap" or "klikk på" or "trykk på";
                 if (label.Length is 0 or > 80 || !WindowContext.SafeLabel(label) ||
                     click && !Commands.DirectNavigation(new(Route.ConfirmClick, label), label)) throw Invalid();
                 if (click && !browser && label is "new tab" or "zoom in" or "zoom out") throw Invalid();

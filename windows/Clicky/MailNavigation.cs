@@ -8,15 +8,16 @@ namespace Clicky;
 
 public partial class Companion
 {
-    private async Task RouteMailAsync(MailPlan plan, Destination before, CancellationToken token)
+    private async Task RouteMailAsync(MailPlan plan, Destination before, CancellationToken token, string? request = null)
     {
         ClearConversation();
         lastWorkflow = null;
         pointed = null;
         if (plan.Views.Length == 0)
         {
-            Note(requestLanguage == "no" ? "Jeg kunne ikke bekrefte hele forespørselen. Ingen endringer." :
-                "I couldn’t verify the whole mail or calendar request. Nothing was opened.");
+            string reason = requestLanguage == "no" ? "Jeg kunne ikke bekrefte hele forespørselen. Ingen endringer." :
+                "I couldn’t verify the whole mail or calendar request. Nothing was opened.";
+            if (request == null || !OfferMailPlan(before, request, reason)) Note(reason);
             return;
         }
         long lookup = Stopwatch.GetTimestamp();
@@ -120,15 +121,30 @@ public partial class Companion
             origin, token, panelOrigin: foreground == handle);
     }
 
-    internal static string Summary(TodayAgenda.Snapshot? snapshot, bool no)
+    // Starting new Outlook from Start while it is open adds a second main window. Bring the open one forward instead.
+    private async Task<bool> TryOpenOutlookAsync(string name, Destination before, CancellationToken token)
     {
+        if (!preferences.Context || WorkflowApp.NewOutlook(apps) is not { } outlook ||
+            !string.Equals(outlook.Name, name, StringComparison.OrdinalIgnoreCase)) return false;
+        var foreground = Desktop.Foreground();
+        if (handle == 0 || !CanUseTranscript(before, destination, handle, foreground)) return false;
+        var origin = foreground == handle ? new Destination(handle, Environment.ProcessId, "Glide") : before;
+        await ExecutePlanAsync(new([new(StepKind.Open, "", outlook)]), "Outlook", origin, token, panelOrigin: foreground == handle);
+        return true;
+    }
+
+    internal static string Summary(TodayAgenda.Snapshot? snapshot, bool no, bool tomorrow = false)
+    {
+        if (snapshot == null && tomorrow)
+            return no ? "Kalenderen viser i dag. Jeg kunne ikke bekrefte hvor mange avtaler som vises i morgen." :
+                "The calendar is open on today. I couldn’t verify tomorrow’s appointment count.";
         if (snapshot == null)
             return no ? "Dagens kalender er åpen. Jeg kunne ikke bekrefte hvor mange avtaler som vises." :
                 "Today’s calendar is open. I couldn’t verify the appointment count.";
         var (entries, calendars) = snapshot;
-        if (no) return $"I dag ser jeg {entries} {(entries == 1 ? "tidsblokk" : "tidsblokker")} i {calendars} " +
+        if (no) return $"{(tomorrow ? "I morgen" : "I dag")} ser jeg {entries} {(entries == 1 ? "tidsblokk" : "tidsblokker")} i {calendars} " +
             (calendars == 1 ? "synlig kalender." : "synlige kalendere. En avtale kan vises flere ganger.");
-        return $"Today I can see {entries} timed {(entries == 1 ? "entry" : "entries")} " +
+        return $"{(tomorrow ? "Tomorrow" : "Today")} I can see {entries} timed {(entries == 1 ? "entry" : "entries")} " +
             (calendars == 1 ? "in one calendar." : $"across {calendars} calendars. Entries may repeat across calendars.");
     }
 }

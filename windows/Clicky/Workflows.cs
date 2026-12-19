@@ -49,6 +49,7 @@ public partial class Companion
         catch (InvalidOperationException error)
         {
             token.ThrowIfCancellationRequested();
+            if (surface == null && Commands.NamesControl(text)) return false;
             if (error is not CatalogTimeoutException && surface == null && !MailPlan.MentionsCapability(text) &&
                 await TryScreenTaskAsync(target, text, token)) return true;
             lastWorkflow = (Environment.TickCount64, "No steps ran.");
@@ -138,7 +139,9 @@ public partial class Companion
         timings.End(SessionTimings.Stage.Workflow, start);
         Remember(count, "Finished.");
         if (result.Summary is { } summary)
-            Reply(plan.Steps.Any(step => step.Kind == StepKind.OutlookView) ? "Outlook · Today" : text, summary);
+            Reply(plan.Steps.Any(step => step.Kind == StepKind.OutlookView)
+                ? plan.Steps.Any(step => step is { Kind: StepKind.OutlookView, Value: "tomorrow" }) ? "Outlook · Tomorrow" : "Outlook · Today"
+                : text, summary);
         if (result.Point is { } bounds)
         {
             string label = plan.Steps[^1].Value;

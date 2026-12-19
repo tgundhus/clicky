@@ -56,8 +56,11 @@ internal static class WorkflowPlanChecks
                 [{ Kind: StepKind.Open, App.Name: "Microsoft Teams" }, { Kind: StepKind.SelectTab, Value: "calendar" }])
                 throw new Exception($"A scoped navigation escaped the explicit app: {request}");
         Reject("Open my email then open Nonexistent");
-        Reject("Open Calculator then check my calendar tomorrow");
-        Reject("Open Calculator then open my calendar tomorrow");
+        foreach (string request in new[] { "Open Calculator then check my calendar tomorrow", "Open Calculator then open my calendar tomorrow" })
+            if (Steps(request) is not [{ Kind: StepKind.Open, App.Name: "Calculator" }, { Kind: StepKind.Open, App.Name: "Outlook" },
+                { Kind: StepKind.OutlookView, Value: "tomorrow" }])
+                throw new Exception($"A sequence lost tomorrow's calendar: {request}");
+        Reject("Open Calculator then check my calendar in two days");
         Reject("In Teams, check my calendar for today");
         Reject("Open Teams then go to Delete");
         Reject("Open Teams then go to Settings then click Submit");

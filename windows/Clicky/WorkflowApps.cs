@@ -38,8 +38,14 @@ internal sealed record WorkflowApp
         return match == null ? null : new WorkflowApp(match.Name, match) { PreferExisting = true, OutlookNavigation = true };
     }
 
-    internal static WorkflowApp Resolve(string name, AppCatalog apps, Preferences preferences, bool preferExisting = false) =>
-        Bind(name, apps, preferences) with { PreferExisting = preferExisting };
+    internal static WorkflowApp Resolve(string name, AppCatalog apps, Preferences preferences, bool preferExisting = false)
+    {
+        var app = Bind(name, apps, preferences);
+        // Starting new Outlook from Start while it is open adds a second main window. Reuse the open one.
+        if (preferences.Context && app.favorite == null && NewOutlook(apps) is { } outlook && outlook.entry == app.entry)
+            return outlook;
+        return app with { PreferExisting = preferExisting };
+    }
 
     private static WorkflowApp Bind(string name, AppCatalog apps, Preferences preferences)
     {
@@ -112,6 +118,10 @@ internal sealed record WorkflowApp
         Destination? existing = null;
         if (PreferExisting && find != null && activate != null)
             existing = favorite != null && matches(before) ? before : await find(token);
+        // An app whose only window is minimized is brought back up. Starting it again often changes nothing on screen.
+        else if (find != null && activate != null && favorite == null && await find(token) is { } only &&
+            Desktop.Minimized(only.Window))
+            existing = only;
         bool Expected(Destination current) =>
             (existing is not { } selected || (selected.Window == current.Window && selected.ProcessId == current.ProcessId)) &&
             matches(current);
@@ -147,11 +157,26 @@ internal sealed record WorkflowApp
             throw new InvalidOperationException($"Another window became active while opening {Name}.");
         }
         await dispatch;
-        long deadline = Environment.TickCount64 + 4000;
+        // Windows can open a slow-starting app behind the current window. When the app had no window before the
+        // launch, wait longer for its first one and bring that window forward.
+        bool raiseLaunched = PreferExisting && existing == null && find != null && activate != null;
+        long deadline = Environment.TickCount64 + (raiseLaunched ? 15000 : 4000);
+        long nextLookForLaunched = Environment.TickCount64 + 1500;
         while (Environment.TickCount64 < deadline)
         {
             token.ThrowIfCancellationRequested();
             Destination active = capture();
+            if (raiseLaunched && active == before && Environment.TickCount64 >= nextLookForLaunched)
+            {
+                nextLookForLaunched = Environment.TickCount64 + 500;
+                if (await find!(token) is { } launched && capture() == before)
+                {
+                    raiseLaunched = false;
+                    existing = launched;
+                    await activate!(launched, token);
+                    continue;
+                }
+            }
             if (active.Window != IntPtr.Zero && loading != null && loading != active)
                 throw new InvalidOperationException($"Another window became active while opening {Name}.");
             if (active.Window != IntPtr.Zero && active != before)
@@ -192,7 +217,7 @@ internal sealed record WorkflowApp
         return current.Window == window ? current : new(window, 0, "");
     }
 
-    internal static IEnumerable<Destination> OpenWindows(CancellationToken token)
+    internal static IEnumerable<Destination> OpenWindows(CancellationToken token, bool minimized = false)
     {
         var windows = new List<IntPtr>();
         if (!EnumWindows((window, _) => { windows.Add(window); return true; }, IntPtr.Zero))
@@ -201,7 +226,7 @@ internal sealed record WorkflowApp
         {
             token.ThrowIfCancellationRequested();
             if (GetAncestor(window, 3) != window || !IsWindowVisible(window) || !IsWindowEnabled(window) ||
-                Desktop.Minimized(window) || (GetWindowLongW(window, -20) & 0x80) != 0 ||
+                Desktop.Minimized(window) != minimized || (GetWindowLongW(window, -20) & 0x80) != 0 ||
                 DwmGetWindowAttribute(window, 14, out int cloaked, sizeof(int)) != 0 || cloaked != 0 ||
                 GetWindowThreadProcessId(window, out int pid) == 0 || pid == Environment.ProcessId) continue;
             yield return new Destination(window, pid, "");
@@ -210,10 +235,12 @@ internal sealed record WorkflowApp
 
     internal async Task<Destination?> ExistingAsync(CancellationToken token)
     {
-        var candidates = await Task.Run(() => OpenWindows(token).Where(window => MatchesWindow(window)).ToArray(), token);
-        if (!OutlookNavigation || candidates.Length == 0) return Unique(candidates);
+        // A window on screen comes first. An app that only has a minimized window is brought back up instead of started again.
+        var candidates = await Task.Run(() => OpenWindows(token).Where(window => MatchesWindow(window))
+            .Concat(OpenWindows(token, minimized: true).Where(window => MatchesWindow(window, minimized: true))).ToArray(), token);
+        if (!OutlookNavigation || candidates.Length == 0) return Frontmost(candidates);
         return await Desktop.ReadAsync(candidates[0].Window, current =>
-            Unique(candidates.Where(window => HasOutlookRail(window, current))), token);
+            Frontmost(candidates.Where(window => HasOutlookRail(window, current))), token);
     }
 
     // Outlook pop-outs share the main window's process, class and WebView shape.
@@ -250,26 +277,22 @@ internal sealed record WorkflowApp
             owner == target.ProcessId;
     }
 
-    internal Destination? Unique(IEnumerable<Destination> candidates)
+    // Windows lists open windows front to back. With several windows of one app, use the one in front,
+    // which is the window the user last worked in.
+    internal static Destination? Frontmost(IEnumerable<Destination> candidates)
     {
-        Destination? selected = null;
         foreach (var candidate in candidates)
-        {
-            if (candidate.Window == IntPtr.Zero || candidate.ProcessId <= 0) continue;
-            if (selected.HasValue)
-                throw new InvalidOperationException($"More than one {Name} window is open. Bring the one you want forward.");
-            selected = candidate;
-        }
-        return selected;
+            if (candidate.Window != IntPtr.Zero && candidate.ProcessId > 0) return candidate;
+        return null;
     }
 
     internal bool Matches(Destination target) =>
         Desktop.Foreground() == target.Window && MatchesWindow(target) && Desktop.Foreground() == target.Window;
 
-    private bool MatchesWindow(Destination target, bool allowFrame = true)
+    private bool MatchesWindow(Destination target, bool allowFrame = true, bool minimized = false)
     {
         if (target.Window == IntPtr.Zero || target.ProcessId <= 0 ||
-            Desktop.Minimized(target.Window) || !IsWindowVisible(target.Window) ||
+            Desktop.Minimized(target.Window) != minimized || !IsWindowVisible(target.Window) ||
             GetWindowThreadProcessId(target.Window, out int owner) == 0 || owner != target.ProcessId) return false;
 
         using var process = OpenProcess(0x1000, false, owner); // PROCESS_QUERY_LIMITED_INFORMATION
@@ -291,6 +314,12 @@ internal sealed record WorkflowApp
             }
         }
         bool verified = MatchesIdentity(path.ToString(), family, appId, windowClass.ToString());
+        // Windows takes a minimized packaged app's content out of its frame window. The frame still says which app it shows.
+        if (!verified && allowFrame && minimized && windowClass.ToString() == "ApplicationFrameWindow" &&
+            Same(path.ToString(), Path.Combine(Environment.SystemDirectory, "ApplicationFrameHost.exe")) &&
+            FrameAppId(target.Window) is { } shown)
+            verified = entry != null ? entry.Package.Length > 0 && shown == entry.Id :
+                Name == "Calculator" && shown.StartsWith("Microsoft.WindowsCalculator_8wekyb3d8bbwe!", StringComparison.Ordinal);
         if (!verified && allowFrame && Name == "Calculator" && windowClass.ToString() == "ApplicationFrameWindow" &&
             Same(path.ToString(), Path.Combine(Environment.SystemDirectory, "ApplicationFrameHost.exe")))
         {
@@ -321,6 +350,29 @@ internal sealed record WorkflowApp
             _ => false
         };
     }
+
+    internal static string? FrameAppId(IntPtr window)
+    {
+        var store = typeof(IPropertyStore).GUID;
+        if (SHGetPropertyStoreForWindow(window, ref store, out IPropertyStore? properties) != 0 || properties == null) return null;
+        var appId = new PropertyKey { Format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = 5 };
+        if (properties.GetValue(ref appId, out PropertyValue value) != 0) return null;
+        try { return value.Type == 31 ? Marshal.PtrToStringUni(value.Pointer) : null; }
+        finally { PropVariantClear(ref value); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct PropertyKey { public Guid Format; public uint Id; }
+    [StructLayout(LayoutKind.Sequential)] private struct PropertyValue { public ushort Type; public ushort First, Second, Third; public IntPtr Pointer; public IntPtr Extra; }
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPropertyStore
+    {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int GetAt(uint index, out PropertyKey key);
+        [PreserveSig] int GetValue(ref PropertyKey key, out PropertyValue value);
+    }
+    [DllImport("shell32.dll")] private static extern int SHGetPropertyStoreForWindow(IntPtr window, ref Guid type,
+        [MarshalAs(UnmanagedType.Interface)] out IPropertyStore? store);
+    [DllImport("ole32.dll")] private static extern int PropVariantClear(ref PropertyValue value);
 
     private delegate bool EnumWindow(IntPtr window, IntPtr state);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, IntPtr state);

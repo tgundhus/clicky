@@ -16,6 +16,7 @@ internal sealed partial class AppCatalog
     internal sealed record Entry(string Name, string Id, string Package, string Target, string Arguments);
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
+    private static readonly string[] ChromiumShortcuts = ["msedge.exe", "chrome.exe", "brave.exe", "vivaldi.exe"];
     private static readonly Regex Restricted = new(
         @"uninstall|unins\d|remove|setup|installer|updater|repair|administrat|terminal|powershell|shell|prompt|" +
         @"script|regedit|taskmgr|task manager|windows tools|computer management|control panel|event viewer|" +
@@ -37,6 +38,7 @@ internal sealed partial class AppCatalog
     internal IEnumerable<string> NamesInStart => index.ByName.Keys;
     internal Entry? Exact(string name) => index.ByName.GetValueOrDefault(name);
     internal Entry? Packaged(string id) => index.ByAppId.GetValueOrDefault(id);
+    internal Entry? Image(string path) => index.ByImage.GetValueOrDefault(path);
 
     public Task RefreshAsync() => OnShellThread(() =>
     {
@@ -84,9 +86,9 @@ internal sealed partial class AppCatalog
                 && entry.Target.Length == 0 && entry.Arguments.Length == 0;
 
         if (!AllowedExecutable(entry.Target)) return false;
-        // Only plain executable shortcuts. Edge records this one fixed launch-source flag.
+        // Only plain executable shortcuts. Chromium browsers record this one fixed launch-source flag.
         return entry.Arguments.Length == 0 ||
-            (Path.GetFileName(entry.Target).Equals("msedge.exe", StringComparison.OrdinalIgnoreCase)
+            (ChromiumShortcuts.Contains(Path.GetFileName(entry.Target), Names)
                 && entry.Arguments == "--source-shortcut-location=start-menu");
     }
 

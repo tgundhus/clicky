@@ -99,7 +99,7 @@ internal static class WorkflowAppChecks
             foreground = target;
             return Task.CompletedTask;
         }
-        Task<Destination?> Find(CancellationToken _) => Task.FromResult(reuse.Unique([default, wanted]));
+        Task<Destination?> Find(CancellationToken _) => Task.FromResult(WorkflowApp.Frontmost([default, wanted]));
         if (await reuse.OpenAsync(before, () => foreground, Match, Launch, default, Find, Activate) != wanted ||
             activations != 1 || launches != 3)
             throw new Exception("A unique existing window was relaunched.");
@@ -107,14 +107,14 @@ internal static class WorkflowAppChecks
             _ => throw new Exception("Enumerated windows despite an active match."), Activate) != wanted)
             throw new Exception("An already active window was lost.");
         foreground = before;
-        await ExpectStop(reuse.OpenAsync(before, () => foreground, Match, Launch, default,
-            _ => Task.FromResult(reuse.Unique([wanted, wanted with { Window = 15 }])), Activate));
+        if (WorkflowApp.Frontmost([default, wanted, wanted with { Window = 15 }]) != wanted || WorkflowApp.Frontmost([]) != null)
+            throw new Exception("With several open windows, the one in front was not chosen.");
         await ExpectStop(reuse.OpenAsync(before, () => foreground, Match, Launch, default, _ =>
         {
             foreground = other;
             return Task.FromResult<Destination?>(wanted);
         }, Activate));
-        if (activations != 1 || launches != 3) throw new Exception("An ambiguous or stale switch was dispatched.");
+        if (activations != 1 || launches != 3) throw new Exception("A stale switch was dispatched.");
         var panel = new Destination(71, Environment.ProcessId, "Glide");
         if (!WorkflowApp.IsPanelOrigin(panel, panel.Window) || WorkflowApp.IsPanelOrigin(panel, 72) ||
             WorkflowApp.IsPanelOrigin(panel with { ProcessId = -1 }, panel.Window) ||
@@ -143,8 +143,16 @@ internal static class WorkflowAppChecks
         {
             foreground = wanted;
             return Launch(token);
-        }, default, _ => Task.FromResult(reuse.Unique([])), Activate) != wanted || launches != 4)
+        }, default, _ => Task.FromResult(WorkflowApp.Frontmost([])), Activate) != wanted || launches != 4)
             throw new Exception("A closed app did not open.");
+        // A slow app can open its first window behind the current one. Glide then brings that window forward.
+        foreground = before;
+        int looks = 0;
+        int raisedBefore = activations;
+        if (await reuse.OpenAsync(before, () => foreground, Match, Launch, default,
+            _ => Task.FromResult(looks++ == 0 ? null : (Destination?)wanted), Activate) != wanted ||
+            activations != raisedBefore + 1 || launches != 5)
+            throw new Exception("An app that opened behind the current window was not brought forward.");
         var frame = new Destination(20, 42, "ApplicationFrameHost");
         var cabinet = new Destination(23, 44, "explorer");
         foreground = before;

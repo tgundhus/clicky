@@ -11,17 +11,21 @@ internal sealed record MailPlan(string[] Views, string Provider, string? Uncerta
     private const string Verb = @"(?:open(?: up)?|launch|start|switch to|go to|take me to|bring me to|get me to|pull up|bring up|show(?: me)?|display|check|look at|let me see|åpne|opne|bytt til|gå til|ta meg til|hent opp|vis(?:e)?(?: meg)?|sjekk(?:e)?|se på)";
     private static readonly Regex Request = new(
         @"\A(?:" + Verb + @" )?(?:my |the |min )?(?:(?<app>google|outlook|gmail|microsoft outlook)[ -])?" +
-        @"(?:(?<date>today['’]s|dagens) )?" +
+        @"(?:(?<date>today['’]s|dagens|tomorrow['’]s|morgendagens) )?" +
         @"(?<what>mail(?:box)?|e[ -]?mail(?:s)?|inbox|gmail|outlook|e[ -]?post(?:en)?|mailen|innboks(?:en)?|postkass(?:a|en|e)|calendar|kalender(?:en)?)" +
         @"(?: min)?(?: (?:in|on|i|på) (?<app>outlook|google|gmail|microsoft outlook))?" +
-        @"(?: (?:for )?(?<date>today|i dag|idag))?\z");
+        @"(?: (?:for )?(?<date>today|i dag|idag|tomorrow|i morgen|imorgen))?\z");
     private static readonly Regex Action = new(@"\A" + Verb + " ");
     private static readonly Regex Noun = new(
         @"\b(?:mail|mailbox|inbox|e[ -]?mails?|e[ -]?post(?:en)?|mailen|innboks(?:en)?|postkass(?:a|en|e)|" +
         @"calendar|kalender(?:en)?|correspondence|agenda|appointments|meetings|schedule)\b");
     private static readonly Regex Indirect = new(
         @"\A" + Verb + @" (?:my |the )?(?:daily |latest |upcoming |incoming )?" +
-        @"(?:correspondence|mail|(?:agenda|appointments|meetings|schedule)(?: for today| today)?)\z");
+        @"(?:correspondence|mail|agenda|appointments|meetings|schedule)\z");
+    // With a day, "check my meetings for tomorrow" can only mean the calendar. Only the undated words need ranking.
+    private static readonly Regex DatedAgenda = new(
+        @"\A" + Verb + @" (?:my |the )?(?:daily |latest |upcoming |incoming )?" +
+        @"(?:agenda|appointments|meetings|schedule)(?: for)? (?<date>today|tomorrow)\z");
     // "Go to Calendar in Teams" binds a tab in that app. A relative date is never an app name.
     private static readonly Regex ScopedCalendar = new(
         @"\A(?:go to|switch to|show me|gå til|bytt til|vis meg) (?:the )?(?:calendar|kalender(?:en)?) (?:in|i) " +
@@ -49,6 +53,11 @@ internal sealed record MailPlan(string[] Views, string Provider, string? Uncerta
             {
                 // A note or message can contain words that look like mail commands.
                 if (WorkflowPlan.HasLiteralTail(part) || ScreenLabel.IsMatch(part)) return null;
+                if (DatedAgenda.Match(part) is { Success: true } dated)
+                {
+                    views.Add(dated.Groups["date"].Value);
+                    continue;
+                }
                 if (uncertain == null && Indirect.IsMatch(part))
                 {
                     uncertain = part;
@@ -85,9 +94,10 @@ internal sealed record MailPlan(string[] Views, string Provider, string? Uncerta
             string source = app switch { "google" or "gmail" => "Google", "" => "", _ => "Outlook" };
             if (source.Length != 0 && provider.Length != 0 && source != provider) return new([], "");
             if (source.Length != 0) provider = source;
-            bool today = match.Groups["date"].Success;
-            if (mail && today) return new([], "");
-            views.Add(mail ? "mail" : today ? "today" : "calendar");
+            string date = match.Groups["date"].Value;
+            if (mail && date.Length != 0) return new([], "");
+            bool tomorrow = date.StartsWith("tomorrow", StringComparison.Ordinal) || date is "morgendagens" or "i morgen" or "imorgen";
+            views.Add(mail ? "mail" : date.Length == 0 ? "calendar" : tomorrow ? "tomorrow" : "today");
         }
         return mixed ? null : new(views.ToArray(), provider, uncertain);
     }
@@ -96,13 +106,12 @@ internal sealed record MailPlan(string[] Views, string Provider, string? Uncerta
     {
         if (view is not ("mail" or "calendar") || Uncertain == null)
             throw new InvalidOperationException("Unknown mail or calendar action.");
-        string selected = view == "calendar" && Uncertain.EndsWith(" today", StringComparison.Ordinal) ? "today" : view;
-        return new(Views.Select(step => step == "unknown" ? selected : step).ToArray(), Provider);
+        return new(Views.Select(step => step == "unknown" ? view : step).ToArray(), Provider);
     }
 
     internal static string Label(string view) => view switch
     {
-        "mail" => "Mail", "calendar" => "Calendar", "today" => "Today", _ => throw new ArgumentException("Unknown view.")
+        "mail" => "Mail", "calendar" => "Calendar", "today" => "Today", "tomorrow" => "Tomorrow", _ => throw new ArgumentException("Unknown view.")
     };
 }
 
@@ -136,14 +145,15 @@ internal sealed record MailTarget(string Key, WorkflowApp? Desktop = null, MailS
 
     internal string Url(string view, DateTime date)
     {
-        if (Desktop != null || view is not ("mail" or "calendar" or "today")) throw new InvalidOperationException();
+        if (Desktop != null || view is not ("mail" or "calendar" or "today" or "tomorrow")) throw new InvalidOperationException();
         bool google = Key == "Google" || Account?.Provider == "Gmail";
         if (view == "mail") return Account != null ? Mailboxes.InboxUrl(Account.Provider, Account.Address) :
             google ? "https://mail.google.com/" : "https://outlook.office.com/mail/";
         string host = google ? "https://calendar.google.com/calendar/" :
             Account != null && Mailboxes.InboxUrl(Account.Provider, Account.Address).StartsWith("https://outlook.live.com/", StringComparison.Ordinal)
                 ? "https://outlook.live.com/calendar/" : "https://outlook.office.com/calendar/";
-        string path = view == "today" ? FormattableString.Invariant($"{(google ? "r/day" : "view/day")}/{date.Year}/{date.Month}/{date.Day}") : "";
+        if (view == "tomorrow") date = date.AddDays(1);
+        string path = view is "today" or "tomorrow" ? FormattableString.Invariant($"{(google ? "r/day" : "view/day")}/{date.Year}/{date.Month}/{date.Day}") : "";
         string hint = Account == null ? "" : (google ? "?authuser=" : "?login_hint=") + Uri.EscapeDataString(Account.Address);
         return host + path + hint;
     }

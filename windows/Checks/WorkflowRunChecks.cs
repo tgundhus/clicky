@@ -75,7 +75,7 @@ internal static class WorkflowRunChecks
             Dispatch(checkOnly ? "verify " + view : view);
             return Task.CompletedTask;
         }
-        public Task<TodayAgenda.Snapshot?> ReadTodayAsync(Destination current, CancellationToken token)
+        public Task<TodayAgenda.Snapshot?> ReadTodayAsync(Destination current, int days, CancellationToken token)
         {
             if (current != Outlook || Active != Outlook) throw new Exception("Stale calendar lookup.");
             Dispatch("read");
@@ -177,6 +177,12 @@ internal static class WorkflowRunChecks
         Check(result, desktop, true, 4, "Outlook", "mail", "today", "read", "verify today", "Calculator");
         if (result.Summary?.Contains("2 tidsblokker") != true || result.Target != Calculator)
             throw new Exception("The calendar answer did not survive switching apps.");
+        var later = Bound("Open Outlook, then check my meetings for tomorrow");
+        desktop = new();
+        result = await new WorkflowRunner(desktop).RunAsync(later, Browser, (_, _) => { }, default);
+        Check(result, desktop, true, 3, "Outlook", "mail", "tomorrow", "read", "verify tomorrow");
+        if (result.Summary?.StartsWith("Tomorrow I can see 2 timed entries") != true)
+            throw new Exception("Tomorrow's meetings were not counted in the calendar.");
 
         desktop = new();
         desktop.OnDispatch = op => { if (op == "read") desktop.Active = Browser; };

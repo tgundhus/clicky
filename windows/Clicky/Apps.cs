@@ -200,6 +200,19 @@ public partial class Companion
         return name;
     }
 
+    // A remembered choice beats the Windows default. Inferred kinds are only offered, never opened directly.
+    private (string[] Matches, bool Exact) RoleApps(AppRoles.Role role, bool inferred)
+    {
+        if (!inferred && AppRoles.Direct(role, apps, nameMemory.Entries) is { } direct) return ([direct], true);
+        string? preferred = AppRoles.DefaultApp(role, apps);
+        string[] found = AppRoles.Installed(role, apps, preferred);
+        if (found.Length == 0) return ([], false);
+        if (!inferred && (preferred != null || found.Length == 1)) return ([found[0]], true);
+        return (found, false);
+    }
+
+    private static bool Possessed(string name) => name.Split(' ', 2) is [var word, _] && word is "my" or "our" or "min" or "mitt" or "mine";
+
     internal async Task<bool> TryAppRequest(string text, CancellationToken token)
     {
         if (MailRecognition.Parse(text) is { } inbox && await OfferMailAsync(inbox, token)) return true;
@@ -217,6 +230,11 @@ public partial class Companion
         if (name.Contains('.') || name.Contains(" dot ") || name.Contains("://") ||
             name.Contains(" then ") || name.Contains(" and ") || name.Contains(" og ") ||
             name.Contains(" så ") || name.Contains(" deretter ")) return false;
+        var role = handoff.Success ? null : AppRoles.Named(name);
+        // "open chat" in Teams means the visible control unless the user names their own app.
+        if (role != null && !Possessed(name) && name is not ("calculator" or "file explorer" or "notepad") &&
+            preferences.Context && context.Peek(destination)?.Find(name) is { Length: > 0 }) role = null;
+        if (role?.Builtin is { } known) name = known;
         bool builtin = name is "calculator" or "file explorer" or "notepad";
         if (builtin) token.ThrowIfCancellationRequested();
         else name = await IndexedAppNameAsync(apps, name, refreshing, token);
@@ -224,6 +242,13 @@ public partial class Companion
         (string[] matches, bool exact) = builtin ? ([name], true) :
             favorite != null ? ([favorite.Name], false) :
             handoff.Success ? (apps.Find(name, RecentApps), false) : ResolveApp(apps, name, nameMemory.Entries, RecentApps);
+        bool inferred = false;
+        bool fromRole = false;
+        if (!builtin && favorite == null && !handoff.Success && !exact && role != null && RoleApps(role, false) is { Matches.Length: > 0 } named)
+        {
+            (matches, exact) = named;
+            fromRole = true;
+        }
         var target = destination;
         if (matches.Length == 0)
         {
@@ -239,11 +264,26 @@ public partial class Companion
                     return true;
                 }
             }
-            if (!handoff.Success && await TryScreenTaskAsync(target, text, token)) return true;
-            Review($"I couldn’t find “{name}” in the app index.");
-            Choice("Manage apps", () => { OpenSettings(); AppsTab.IsChecked = true; });
-            Choice("Cancel", Cancel);
-            return true;
+            if (!handoff.Success && role == null && !builtin && favorite == null)
+            {
+                var kind = await AppRoles.InferAsync(model, phrase, token);
+                token.ThrowIfCancellationRequested();
+                if (kind is { Builtin: null } && RoleApps(kind, true) is { Matches.Length: > 0 } inferredApps)
+                {
+                    (matches, exact) = inferredApps;
+                    inferred = true;
+                    role = kind;
+                }
+            }
+            if (matches.Length == 0)
+            {
+                if (!handoff.Success && await TryScreenTaskAsync(target, text, token)) return true;
+                if (!handoff.Success && await TryModelPlanAsync(target, text, token)) return true;
+                Review(role != null ? $"I couldn’t find a {role.Label} app in the app index." : $"I couldn’t find “{name}” in the app index.");
+                Choice("Manage apps", () => { OpenSettings(); AppsTab.IsChecked = true; });
+                Choice("Cancel", Cancel);
+                return true;
+            }
         }
         string? control = !handoff.Success && preferences.Context
             ? context.Peek(target)?.Controls.FirstOrDefault(item => Same(item.Label, name))?.Label : null;
@@ -252,8 +292,12 @@ public partial class Companion
             await Launch(matches[0], token);
             return true;
         }
+        bool remember = fromRole && !exact;
         Review(handoff.Success ? $"Copy this to the clipboard and open {name}?\n“{handoff.Groups[2].Value}”" :
-            control != null ? "Open the app or use the control in this window?" : "Which app should I open?");
+            control != null ? "Open the app or use the control in this window?" :
+            inferred && matches.Length == 1 ? $"Open {matches[0]} as your {role?.Label}?" :
+            remember ? $"Which {role?.Label} should I open? I’ll remember it." :
+            role != null ? $"Which {role.Label} should I open?" : "Which app should I open?");
         if (control != null)
         {
             pendingTarget = target;
@@ -262,16 +306,28 @@ public partial class Companion
         }
         foreach (string match in matches)
             Choice(handoff.Success ? $"Copy and open {match}" : control == null ? match : $"Open {match}",
-                () => Work("Opening app", current => Launch(match, current)));
+                () => Work("Opening app", current => remember ? RememberAndLaunch(match, role!.Aliases[0], current) : Launch(match, current)));
         if (!handoff.Success && !exact && matches.Length == 1 && !Same(name, matches[0]))
             OfferMapping("app", name, matches[0]);
         Choice("Cancel", Cancel);
         return true;
 
+        async Task RememberAndLaunch(string match, string alias, CancellationToken current)
+        {
+            try
+            {
+                await nameMemory.SaveAsync(new NameMapping("app", alias, match));
+                nameError = null;
+            }
+            catch (InvalidOperationException error) { nameError = error.Message; }
+            await Launch(match, current);
+        }
+
         async Task Launch(string match, CancellationToken current)
         {
             if (builtin) await Executor.Shared.BuiltinAsync(name, current);
             else if (favorite != null) await Executor.Shared.FavoriteAsync(favorite, current);
+            else if (!handoff.Success && await TryOpenOutlookAsync(match, target, current)) return;
             else await apps.LaunchAsync(match, current);
             current.ThrowIfCancellationRequested();
             if (handoff.Success) Clipboard.SetText(handoff.Groups[2].Value);

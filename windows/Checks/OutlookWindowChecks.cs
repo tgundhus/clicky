@@ -24,12 +24,13 @@ internal static class OutlookWindowChecks
         async Task<Destination> Resolve(params Destination[] windows) =>
             await app.OpenAsync(foreground, () => foreground, _ => true,
                 _ => throw new Exception("Unexpected launch."), default,
-                _ => Task.FromResult(app.Unique(windows)),
+                _ => Task.FromResult(WorkflowApp.Frontmost(windows)),
                 (target, _) => { activations++; foreground = target; return Task.CompletedTask; });
         if (await Resolve(main) != main || await Resolve(main) != main || activations != 1)
             throw new Exception("The active pop-out hid the main Outlook window.");
-        try { await Resolve(main, main with { Window = 100 }); }
-        catch (InvalidOperationException) when (activations == 1) { return; }
-        throw new Exception("Two main Outlook windows require disambiguation.");
+        var second = main with { Window = 100 };
+        if (await Resolve(main, second) != main || activations != 1 ||
+            await Resolve(second, main) != second || activations != 2)
+            throw new Exception("With two main Outlook windows, the one in front was not used.");
     }
 }

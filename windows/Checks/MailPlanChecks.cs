@@ -40,10 +40,18 @@ internal static class MailPlanChecks
         Expect("Check calendar in Outlook", "calendar");
         Expect("Open Outlook and check my calendar for today", "mail", "today");
         Expect("Åpne e-post. Sjekk kalenderen min for i dag.", "mail", "today");
+        Expect("Check my calendar for tomorrow", "tomorrow");
+        Expect("Sjekk kalenderen min i morgen", "tomorrow");
+        Expect("Gå til kalenderen i morgen", "tomorrow");
+        Expect("Open my email and show tomorrow's calendar", "mail", "tomorrow");
+        Expect("Check my meetings for tomorrow", "tomorrow");
+        Expect("Show me my schedule today", "today");
+        Expect("Open my email and check my appointments tomorrow", "mail", "tomorrow");
         foreach (string compound in new[] { "Open settings and click calendar", "Open Teams, then go to Calendar",
             "Go to Calendar in Teams", "Gå til kalenderen i Teams", "Åpne Teams og gå til kalenderen",
             "Open Outlook and check my calendar for today, then open Calculator",
             "Open my email and then launch Calculator", "Open my calendar, click Settings",
+            "Open Teams, then check my calendar tomorrow", "Open my email and check my calendar for tomorrow, then open Calculator",
             "Show me Calendar on my screen", "Vis meg kalenderen på skjermen",
             "Open Notepad and type “remember to call and check my calendar”",
             "Open Teams and send a message to Alex: please check my calendar and open my email",
@@ -55,9 +63,8 @@ internal static class MailPlanChecks
             if (MailPlan.Parse(named) != null || MailRecognition.Parse(named) is not { Key.Length: > 0 } ||
                 QuestionScope.MayAskAutomatically(named, new(456, 789, "msedge"), false))
                 throw new Exception("A requested account was replaced by the default.");
-        foreach (string privateText in new[] { "Check my calendar for tomorrow", "Sjekk kalenderen min i morgen",
-            "Go to calendar in two days", "Gå til kalenderen i morgen", "Open Teams, then check my calendar tomorrow",
-            "Open my email and check my calendar for tomorrow, then open Calculator",
+        foreach (string privateText in new[] { "Check my calendar in two days", "Sjekk kalenderen min i overmorgen",
+            "Go to calendar in two days", "Check my mail tomorrow",
             "Open my calendar and invite a friend", "Check my personal agenda", "Check my personal emails",
             "Check my latest mail today", "Pull up my work inbox", "Check my correspondence tomorrow" })
             if (MailPlan.Parse(privateText) is not { Views.Length: 0 } ||
@@ -65,7 +72,9 @@ internal static class MailPlanChecks
                 throw new Exception("A private navigation request escaped local routing.");
         if (Companion.Summary(null, false).Contains("no meetings") ||
             !Companion.Summary(new(4, 3), false).Contains("4 timed entries") ||
-            !Companion.Summary(new(1, 1), true).Contains("1 tidsblokk "))
+            !Companion.Summary(new(1, 1), true).Contains("1 tidsblokk ") ||
+            !Companion.Summary(new(2, 1), false, true).StartsWith("Tomorrow I can see 2 timed entries") ||
+            Companion.Summary(null, false, true).Contains("Tomorrow I can see"))
             throw new Exception("Schedule wording lost visible calendar scope.");
         foreach (string first in new[] { "open my email", "show my e-mail", "go to the inbox", "check my mail" })
         foreach (string next in new[] { "check my calendar for today", "show today's calendar", "go to my calendar today" })

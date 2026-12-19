@@ -14,6 +14,10 @@ internal static class TodayAgendaChecks
         const string range = "2026, December 14–18, Jump to a specific date or date range.";
         if (TodayAgenda.Locate(date, picker, range) != new TodayAgenda.Day(3, 5) ||
             TodayAgenda.Locate(date.AddDays(1), picker, range) != null ||
+            TodayAgenda.Locate(date, picker, range, 1) != new TodayAgenda.Day(4, 5) ||
+            TodayAgenda.Locate(date, picker, range, 2) != null ||
+            TodayAgenda.Locate(new DateTime(2026, 12, 31), picker.Replace("December 17", "December 31"),
+                range.Replace("14–18", "28–31"), 1) != null ||
             TodayAgenda.Locate(date, picker.Replace("Selected date December 17", "Selected date December 16"), range) != null ||
             TodayAgenda.Locate(date, picker, range.Replace("14–18", "18–19")) != null ||
             TodayAgenda.Locate(date, picker, range.Replace("14–18", "11–22")) != null)
